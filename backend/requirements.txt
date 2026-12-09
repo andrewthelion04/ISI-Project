@@ -1,0 +1,6 @@
+flask
+flask-sock
+sqlalchemy>=2.0
+psycopg[binary]
+paho-mqtt>=2.0
+firebase-admin

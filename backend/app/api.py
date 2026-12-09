@@ -1,0 +1,109 @@
+"""REST API, prefix /api/v1. Most handlers are stubs for now (TODO)."""
+from flask import Blueprint, abort, g, jsonify, request
+from sqlalchemy import select
+
+from . import realtime
+from .auth import require_role
+from .db import Session
+from .models import Alert, Favorite, Route
+
+api = Blueprint("api", __name__, url_prefix="/api/v1")
+
+
+# ---------- Visitor (no auth) ----------
+
+@api.get("/routes")
+def list_routes():
+    routes = Session.scalars(select(Route)).all()
+    return jsonify([{"route_id": r.route_id, "short_name": r.short_name, "route_type": r.route_type} for r in routes])
+
+
+@api.get("/stops/<stop_id>/arrivals")
+def stop_arrivals(stop_id):
+    # TODO: compute minutes to next vehicle from realtime.state["trip_updates"];
+    # mark routes without a live estimate as "fără date live" (no fallback to static schedule).
+    return jsonify({"stop_id": stop_id, "arrivals": []})
+
+
+# ---------- Traveler (calator) ----------
+
+@api.get("/favorites")
+@require_role("calator")
+def list_favorites():
+    favs = Session.scalars(select(Favorite).where(Favorite.uid == g.user.uid)).all()
+    return jsonify([{"id": f.id, "route_id": f.route_id, "stop_id": f.stop_id} for f in favs])
+
+
+@api.post("/favorites")
+@require_role("calator")
+def add_favorite():
+    body = request.get_json(force=True)
+    if not body.get("route_id") and not body.get("stop_id"):
+        abort(400)
+    fav = Favorite(uid=g.user.uid, route_id=body.get("route_id"), stop_id=body.get("stop_id"))
+    Session.add(fav)
+    Session.commit()
+    return jsonify({"id": fav.id}), 201
+
+
+@api.delete("/favorites/<int:fav_id>")
+@require_role("calator")
+def delete_favorite(fav_id):
+    fav = Session.get(Favorite, fav_id)
+    if fav is None or fav.uid != g.user.uid:
+        abort(404)
+    Session.delete(fav)
+    Session.commit()
+    return "", 204
+
+
+@api.get("/routes/<route_id>/punctuality")
+@require_role("calator")
+def route_punctuality(route_id):
+    # TODO: average delay per hour from arrival_delays
+    return jsonify({"route_id": route_id, "hours": []})
+
+
+# ---------- Dispatcher (dispecer) ----------
+
+@api.get("/stats/segment-speeds")
+@require_role("dispecer")
+def segment_speeds():
+    hour = request.args.get("hour", type=int)
+    # TODO: read ONLY from segment_speeds (+ segments.geometry), never from raw positions
+    return jsonify({"hour": hour, "segments": []})
+
+
+@api.get("/stats/top-segments")
+@require_role("dispecer")
+def top_segments():
+    # TODO: slowest segments from segment_speeds
+    return jsonify([])
+
+
+@api.get("/stats/punctuality")
+@require_role("dispecer")
+def punctuality():
+    # TODO: network-wide punctuality from arrival_delays
+    return jsonify([])
+
+
+@api.post("/alerts")
+@require_role("dispecer")
+def create_alert():
+    body = request.get_json(force=True)
+    alert = Alert(route_id=body.get("route_id"), created_by=g.user.uid, message=body["message"], source="dispecer")
+    Session.add(alert)
+    Session.commit()
+    payload = {"id": alert.id, "route_id": alert.route_id, "message": alert.message, "source": alert.source,
+               "created_at": alert.created_at.isoformat()}
+    realtime.broadcast("alerts", payload)
+    return jsonify(payload), 201
+
+
+@api.post("/demo")
+@require_role("dispecer")
+def toggle_demo():
+    body = request.get_json(silent=True) or {}
+    realtime.state["demo"] = bool(body.get("enabled", not realtime.state["demo"]))
+    return jsonify({"demo": realtime.state["demo"]})

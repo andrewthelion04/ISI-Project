@@ -1,0 +1,22 @@
+<header class="topbar">
+  <a routerLink="/" class="brand">STB Live</a>
+  <nav>
+    <a routerLink="/">Hartă</a>
+    @if (auth.role() !== 'vizitator') { <a routerLink="/favorite">Favorite</a> }
+    @if (auth.role() === 'dispecer') { <a routerLink="/dispecer">Dispecer</a> }
+  </nav>
+  <span class="spacer"></span>
+  @if (auth.user(); as user) {
+    <span>{{ user.email }}</span>
+    <button (click)="auth.logout()">Ieșire</button>
+  } @else {
+    <a routerLink="/login">Autentificare</a>
+  }
+</header>
+
+<div class="alerts-band"><!-- TODO: alerte din /ws/alerts --></div>
+
+<div class="body">
+  <aside class="sidebar"><!-- TODO: filtre, liste, statistici --></aside>
+  <main class="content"><router-outlet /></main>
+</div>
