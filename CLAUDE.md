@@ -189,6 +189,7 @@ Implementare ArcGIS:
 - mersul pe jos (rută și zonă) e în `core/walking.service.ts` (`WalkingService`), serviciu comun refolosit și de planificatorul A → B; travel mode-ul „Walking Time” se ia din `supportedTravelModes` (descrierea serviciului, cerută o singură dată), nu se scrie de mână; serviciile ArcGIS se apelează doar la o acțiune explicită a utilizatorului (consumă credite);
 - panoul lateral al hărții (`pages/map/map-panel.ts`, starea în `map-tools.service.ts`) e încărcat cu `@defer` în `app.html`, ca modulele ArcGIS să nu intre în bundle-ul inițial (bugetul de 1 MB);
 - ordinea layerelor, de jos în sus: zonă pe jos, trasee, stații, rută pe jos, vehicule live;
+- limba SDK-ului ArcGIS e română (`intl.setLocale('ro')` în `map.ts`, înainte de crearea hărții);
 - apeluri backend: `HttpClient`, care trimite token-ul în antetul `Authorization`; paginile se restricționează după rol.
 
 ## Ordinea de implementare și prioritățile

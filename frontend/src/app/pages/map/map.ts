@@ -3,6 +3,7 @@ import '@arcgis/map-components/components/arcgis-map';
 import esriConfig from '@arcgis/core/config';
 import type { ResourceHandle } from '@arcgis/core/core/Handles';
 import * as reactiveUtils from '@arcgis/core/core/reactiveUtils';
+import * as intl from '@arcgis/core/intl';
 import FeatureLayer from '@arcgis/core/layers/FeatureLayer';
 import GeoJSONLayer from '@arcgis/core/layers/GeoJSONLayer';
 import GraphicsLayer from '@arcgis/core/layers/GraphicsLayer';
@@ -17,6 +18,9 @@ import SimpleMarkerSymbol from '@arcgis/core/symbols/SimpleMarkerSymbol';
 import { environment } from '../../../environments/environment';
 import { MapToolsService } from './map-tools.service';
 import { ROUTE_TYPE_STYLES } from './route-types';
+
+// SDK texts (popup actions, widgets) in Romanian. Runs at module load, before the map is created.
+intl.setLocale('ro');
 
 const HAS_ARCGIS_KEY = !!environment.arcgisApiKey;
 if (HAS_ARCGIS_KEY) {
