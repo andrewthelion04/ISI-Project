@@ -1,7 +1,7 @@
 import { Component, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
-import { AuthService } from '../../core/auth.service';
+import { AuthNotConfiguredError, AuthService } from '../../core/auth.service';
 
 @Component({
   selector: 'app-login',
@@ -37,8 +37,12 @@ export class LoginPage {
     try {
       await action();
       this.router.navigateByUrl('/');
-    } catch {
-      this.error.set('Autentificarea a eșuat. Verifică emailul și parola.');
+    } catch (err) {
+      this.error.set(
+        err instanceof AuthNotConfiguredError
+          ? 'Autentificarea nu este configurată în această instalare. Poți folosi harta ca vizitator.'
+          : 'Autentificarea a eșuat. Verifică emailul și parola.',
+      );
     }
   }
 }
