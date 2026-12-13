@@ -17,6 +17,10 @@
 <div class="alerts-band"><!-- TODO: alerte din /ws/alerts --></div>
 
 <div class="body">
-  <aside class="sidebar"><!-- TODO: filtre, liste, statistici --></aside>
+  <aside class="sidebar">
+    <!-- Deferred: the panel pulls in ArcGIS modules, which must stay out of the initial bundle. -->
+    @defer (on idle) { <app-map-panel /> }
+    <!-- TODO: filtre, liste, statistici -->
+  </aside>
   <main class="content"><router-outlet /></main>
 </div>

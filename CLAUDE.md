@@ -186,6 +186,9 @@ Implementare ArcGIS:
 - harta vitezelor: `GraphicsLayer` construit din `segments.geometry` + `segment_speeds`;
 - ruta pe jos până la cea mai apropiată stație: `@arcgis/core/rest/route` + API-ul Geolocation al browserului;
 - zona acoperită pe jos în 5/10 minute și zonele slab deservite: `@arcgis/core/rest/serviceArea`;
+- mersul pe jos (rută și zonă) e în `core/walking.service.ts` (`WalkingService`), serviciu comun refolosit și de planificatorul A → B; travel mode-ul „Walking Time” se ia din `supportedTravelModes` (descrierea serviciului, cerută o singură dată), nu se scrie de mână; serviciile ArcGIS se apelează doar la o acțiune explicită a utilizatorului (consumă credite);
+- panoul lateral al hărții (`pages/map/map-panel.ts`, starea în `map-tools.service.ts`) e încărcat cu `@defer` în `app.html`, ca modulele ArcGIS să nu intre în bundle-ul inițial (bugetul de 1 MB);
+- ordinea layerelor, de jos în sus: zonă pe jos, trasee, stații, rută pe jos, vehicule live;
 - apeluri backend: `HttpClient`, care trimite token-ul în antetul `Authorization`; paginile se restricționează după rol.
 
 ## Ordinea de implementare și prioritățile
@@ -219,8 +222,9 @@ Făcut:
 - `environment.ts` scos din git (example + `ensure-environment`).
 - Fallback `AuthService` fără Firebase.
 - `StreamLayer` pentru vehicule live, verificat cu un server de test; fix-ul de handshake și Web Mercator din backend (`ws.py`, `realtime.py`) propus spre review lui Andu.
+- Panoul hărții: alegerea liniei (traseul și stațiile ei evidențiate), cea mai apropiată stație a liniei și ruta pe jos (ArcGIS Route, start din locația browserului sau ales pe hartă), zona de 5 / 10 minute pe jos (Service Area) din popup-ul stației. Verificat în Chrome headless cu serviciile ArcGIS reale. Branch `feature/route-service-area`.
 
-Urmează: testul StreamLayer cu lanțul real (după deblocările lui Andu), ruta pe jos și Service Area (necesită cheie ArcGIS), popup stații cu sosiri, roluri reale, paginile Favorite și Dispecer.
+Urmează: testul StreamLayer cu lanțul real (după deblocările lui Andu), popup stații cu sosiri, roluri reale, paginile Favorite și Dispecer.
 
 ### Andu (date și backend) – de completat de Andu
 

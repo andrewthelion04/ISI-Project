@@ -1,16 +1,22 @@
-import { CUSTOM_ELEMENTS_SCHEMA, Component } from '@angular/core';
+import { CUSTOM_ELEMENTS_SCHEMA, Component, OnDestroy, inject } from '@angular/core';
 import '@arcgis/map-components/components/arcgis-map';
 import esriConfig from '@arcgis/core/config';
+import type { ResourceHandle } from '@arcgis/core/core/Handles';
+import * as reactiveUtils from '@arcgis/core/core/reactiveUtils';
 import FeatureLayer from '@arcgis/core/layers/FeatureLayer';
 import GeoJSONLayer from '@arcgis/core/layers/GeoJSONLayer';
+import GraphicsLayer from '@arcgis/core/layers/GraphicsLayer';
 import StreamLayer from '@arcgis/core/layers/StreamLayer';
 import PopupTemplate from '@arcgis/core/PopupTemplate';
 import SimpleRenderer from '@arcgis/core/renderers/SimpleRenderer';
 import UniqueValueRenderer from '@arcgis/core/renderers/UniqueValueRenderer';
 import UniqueValueInfo from '@arcgis/core/renderers/support/UniqueValueInfo';
+import ActionButton from '@arcgis/core/support/actions/ActionButton';
 import SimpleLineSymbol from '@arcgis/core/symbols/SimpleLineSymbol';
 import SimpleMarkerSymbol from '@arcgis/core/symbols/SimpleMarkerSymbol';
 import { environment } from '../../../environments/environment';
+import { MapToolsService } from './map-tools.service';
+import { ROUTE_TYPE_STYLES } from './route-types';
 
 const HAS_ARCGIS_KEY = !!environment.arcgisApiKey;
 if (HAS_ARCGIS_KEY) {
@@ -22,13 +28,6 @@ if (HAS_ARCGIS_KEY) {
       '(Route, Service Area, Geocoding) need the key.',
   );
 }
-
-/** GTFS route_type -> line colour (STB colours from routes.txt). */
-const ROUTE_TYPE_STYLES = [
-  { value: 0, label: 'Tramvai', color: '#BE1622' },
-  { value: 11, label: 'Troleibuz', color: '#008D36' },
-  { value: 3, label: 'Autobuz', color: '#1D71B8' },
-];
 
 function routesRenderer() {
   return new UniqueValueRenderer({
@@ -127,9 +126,16 @@ function vehiclesPopup(routes: Map<string, RouteInfo>) {
   });
 }
 
+const WALK_AREA_ACTION = 'walk-area';
+
 /** Minimal stop popup. Arrivals from /stops/{stop_id}/arrivals come in a separate task. */
 function stopsPopup() {
-  return new PopupTemplate({ title: '{name}', content: 'Linii: {routes}' });
+  return new PopupTemplate({
+    title: '{name}',
+    content: 'Linii: {routes}',
+    outFields: ['*'],
+    actions: [new ActionButton({ id: WALK_AREA_ACTION, title: 'Zona de 5 / 10 minute pe jos', icon: 'walking' })],
+  });
 }
 
 /** Local GeoJSON copies, written to frontend/public/data/ by `gtfs_to_geojson.py --publish`. */
@@ -152,9 +158,18 @@ function localDataUrl(file: string): string {
     :host, arcgis-map { display: block; width: 100%; height: 100%; }
   `,
 })
-export class MapPage {
+export class MapPage implements OnDestroy {
   // 'arcgis/streets' comes from the basemap styles service, which requires an API key.
   protected basemap = HAS_ARCGIS_KEY ? 'arcgis/streets' : 'osm';
+
+  private tools = inject(MapToolsService);
+  private handles: ResourceHandle[] = [];
+
+  ngOnDestroy() {
+    this.handles.forEach((h) => h.remove());
+    this.handles = [];
+    this.tools.detach();
+  }
 
   onViewReady(event: Event) {
     const mapEl = event.target as HTMLArcgisMapElement;
@@ -171,9 +186,14 @@ export class MapPage {
       ? new FeatureLayer({ url: environment.stopsLayerUrl, ...stopsProps })
       : new GeoJSONLayer({ url: localDataUrl('stops.geojson'), ...stopsProps });
 
-    // Draw order: routes, then stops, then live vehicles on top.
-    map.addMany([routesLayer, stopsLayer]);
+    // Walking area under the routes and stops; walking route above them, under the live vehicles.
+    const areaLayer = new GraphicsLayer({ title: 'Zonă pe jos', listMode: 'hide' });
+    const walkLayer = new GraphicsLayer({ title: 'Rută pe jos', listMode: 'hide' });
+
+    // Draw order: walking area, routes, stops, walking route, then live vehicles on top.
+    map.addMany([areaLayer, routesLayer, stopsLayer, walkLayer]);
     this.zoomToRoutes(mapEl, routesLayer);
+    this.connectTools(mapEl, { routesLayer, stopsLayer, walkLayer, areaLayer });
 
     // Custom WebSocket, checked against @arcgis/core 5.2 (WebSocketConnection): the backend answers
     // the handshake with the view's wkid and sends geometries in Web Mercator (no client reprojection).
@@ -201,6 +221,32 @@ export class MapPage {
     this.styleVehicles(vehiclesLayer, routesLayer, routeInfo);
 
     // TODO: filters by route and vehicle type
+  }
+
+  /** Side-panel tools: the start-point pick (map click) and the walking-area popup action. */
+  private connectTools(
+    mapEl: HTMLArcgisMapElement,
+    layers: { routesLayer: FeatureLayer | GeoJSONLayer; stopsLayer: FeatureLayer | GeoJSONLayer; walkLayer: GraphicsLayer; areaLayer: GraphicsLayer },
+  ) {
+    const view = mapEl.view;
+    this.handles.push(
+      // In pick mode the click sets the start point and must not open a popup.
+      view.on('click', (event) => {
+        if (!this.tools.pickingStart()) return;
+        event.stopPropagation();
+        this.tools.onMapClick(event.mapPoint);
+      }),
+      reactiveUtils.on(
+        () => view.popup,
+        'trigger-action',
+        (event: { action: { id?: string | null } }) => {
+          if (event.action.id !== WALK_AREA_ACTION) return;
+          const oid = view.popup?.selectedFeature?.attributes?.[layers.stopsLayer.objectIdField];
+          if (oid != null) this.tools.showArea(Number(oid));
+        },
+      ),
+    );
+    this.tools.attach({ mapEl, ...layers });
   }
 
   /** Colours vehicles like their routes once the routes layer is loaded (the popup reads the same map). */
