@@ -8,11 +8,15 @@ Documentația oficială a proiectului este în Docmost. Codul trebuie să rămâ
 
 - **Simplitate înainte de toate.** Echipă de 2 studenți, termen fix. Nu adăuga componente, servicii, biblioteci sau tabele care nu sunt descrise aici fără să întrebi. Fără microservicii, fără Kubernetes, fără cache-uri sau cozi suplimentare.
 - **Stack-ul este fixat** (vezi „Tehnologii”). Orice tehnologie nouă cere acordul echipei, pentru că modifică documentația.
-- **Scop: 3–5 linii STB** (minim un autobuz, un tramvai, un troleibuz). Nu extinde la toată rețeaua.
+- **Scop: 3–5 linii STB** (minim un autobuz, un tramvai, un troleibuz). Nu extinde la toată rețeaua. Liniile alese acum: `TRACKED_ROUTES=68,247,75,184,146` (68 = tramvai 1, 247 = troleibuz 97, 75 = troleibuz 69, 184 = autobuz 381, 146 = autobuz 104). Criterii: cel puțin un tip din fiecare, trec prin centru, au corespondențe între ele (tramvaiul 1, inelar, intersectează toate celelalte), au vehicule în feed-ul live. Liniile sunt statice deocamdată, pentru dezvoltare și testare. Sistemul e gândit să scaleze: lista se schimbă doar din `TRACKED_ROUTES`, după care se rulează din nou ETL-ul (`--publish`); colectorul, backend-ul și harta nu au liniile scrise în cod. Nu scrie `route_id`-uri direct în cod: citește-le mereu din `TRACKED_ROUTES` sau din datele generate.
 - **Date reale.** Aplicația folosește doar datele publicate de TPBI. Singura excepție este modul demo, iar datele demo nu ajung niciodată în baza de date.
-- **Secrete doar în `.env`** (cheie ArcGIS, credențiale Firebase Admin, conexiune DB). Nu le pune niciodată în cod sau în commit-uri. Păstrează un `.env.example` actualizat.
+- **Secrete niciodată în cod sau în commit-uri.**
+  - Backend (credențiale Firebase Admin, conexiune DB, broker): în `.env`, git-ignored. Păstrează un `.env.example` actualizat.
+  - Frontend (cheia ArcGIS, config-ul web Firebase, URL-urile layerelor): în `frontend/src/environments/environment.ts`, git-ignored. În git e doar `environment.example.ts`; `frontend/scripts/ensure-environment.mjs` (hook prestart/prebuild) creează `environment.ts` din exemplu dacă lipsește.
 - **Limba:** codul, numele de variabile și comentariile în engleză; textele afișate utilizatorului în română.
 - Când o modificare afectează documentația (tabele, endpoint-uri, topicuri, roluri), spune explicit ce secțiune din documentație trebuie actualizată.
+- **Fluxul git:** un branch per task, din `main` actualizat; commit-uri separate pe subiecte; pull request, review de la celălalt membru, merge în `main`. Claude Code nu dă push și nu adaugă rândul `Co-Authored-By` în commit-uri. Mesajele de commit sunt în engleză, scurte, doar cu litere mici, fără diacritice, cu prefix pe zonă când are sens (`map:`, `etl:`, `ws:`, `auth:`, `docs:`), fără corp de mesaj.
+- **Mediul de dezvoltare al lui Petrișor e Windows:** Python se rulează cu `py`, comenzile se dau în PowerShell. Docker Desktop (WSL2) consumă mult RAM; dacă apar crash-uri din lipsă de memorie, limitează-l în `%USERPROFILE%\.wslconfig` (`[wsl2]` `memory=4GB`).
 
 ## Echipa și responsabilități
 
@@ -52,13 +56,29 @@ Principii de integrare (din curs):
 
 ## Surse de date (TPBI)
 
-- **GTFS static:** feed-ul TPBI (Mobility Database `mdb-2098`, Transitland `f-tpbi~ro`). Se importă doar liniile alese.
+- **GTFS static:** feed-ul TPBI (Mobility Database `mdb-2098`, Transitland `f-tpbi~ro`), arhiva oficială `https://gtfs.tpbi.ro/regional/BUCHAREST-REGION.zip` (~8,6 MB, 5 operatori; STB are `agency_id=1`, 146 de linii). Arhiva stă în afara repository-ului (ex. `%USERPROFILE%\gtfs-data\`). Se importă doar liniile alese.
 - **GTFS Realtime:**
   - Vehicle Positions: `https://gtfs.tpbi.ro/api/gtfs-rt/vehiclePositions`
   - Service Alerts: `https://gtfs.tpbi.ro/api/gtfs-rt/serviceAlerts`
-  - Trip Updates: feed separat (Mobility Database `mdb-2103`); URL-ul exact este de verificat.
-- **De verificat la primul contact cu feed-ul:** dacă cere cheie (status 401/403), frecvența reală de actualizare (compară `header.timestamp` între două cereri), dacă `trip_id`, `route_id` și `direction_id` sunt completate.
+  - Trip Updates: `https://gtfs.tpbi.ro/api/gtfs-rt/tripUpdates`
+- **Verificat în feed:**
+  - Feed-ul realtime **nu cere cheie** (status 200, ~524 vehicule din toți operatorii).
+  - `direction_id` **lipsește la toate vehiculele** din Vehicle Positions; sensul se deduce din `trips.txt` prin `trip_id`. `trip_id`, `route_id`, `vehicle.id` și `timestamp` sunt completate; `bearing` aproape mereu.
+  - `route_id` diferă de numărul afișat al liniei (tramvaiul 1 are `route_id=68`).
+  - `route_type` în datele TPBI: 0 = tramvai, 11 = troleibuz, 3 = autobuz (800 nu apare).
+  - Stațiile de tramvai au `stop_id` diferit de cele de autobuz/troleibuz chiar în același loc (peroane separate): corespondențele se găsesc după distanță (~150 m), nu după `stop_id`.
 - Fișierele GTFS sunt mari: nu le încărca întregi în memorie fără motiv și nu le pune în repository.
+
+## ETL (GTFS → GeoJSON)
+
+`etl/gtfs_to_geojson.py`:
+- primește arhiva `.zip` sau folderul GTFS;
+- citește `TRACKED_ROUTES` din mediu (copie intenționată a `tracked_routes()` din `collector/common.py`, ca ETL-ul să nu depindă de `paho-mqtt`; păstrați același format);
+- alege shape-ul cel mai frecvent pe (linie, sens);
+- scrie `etl/output/routes.geojson` și `stops.geojson` (properties simple, `routes` ca text);
+- `--publish` copiază fișierele în `frontend/public/data/`.
+
+Fișierele generate sunt git-ignored.
 
 ## Mesagerie MQTT
 
@@ -82,6 +102,8 @@ Formatul mesajului de poziție (contract între colector, simulator și backend;
   "timestamp": "2026-12-08T17:30:00Z"
 }
 ```
+
+`direction_id` poate fi `null` (lipsește din feed-ul realtime, vezi „Surse de date”). Contractul nu se schimbă, dar consumatorii trebuie să trateze `null`.
 
 Pentru poziții, QoS 0 este suficient: următoarea poziție vine oricum la următoarea interogare.
 
@@ -129,9 +151,15 @@ Autorizare:
 
 ## WebSocket
 
-- `/ws/vehicles` – doar poziții, în formatul de entitate cerut de StreamLayer (geometrie + atribute, `vehicle_id` ca track id). Verifică formatul exact al mesajelor pentru `webSocketUrl` în documentația StreamLayer a versiunii SDK folosite.
+- `/ws/vehicles` – doar poziții, în formatul de entitate cerut de StreamLayer (geometrie + atribute, `vehicle_id` ca track id).
 - `/ws/alerts` – alerte noi (de la dispecer sau TPBI).
 - Canalele sunt separate pentru că StreamLayer nu poate interpreta alte tipuri de mesaje.
+
+Protocolul `/ws/vehicles`, verificat în sursa `@arcgis/core` 5.2.13 (`layers/graphics/sources/connections/WebSocketConnection.js`); documentația oficială nu descrie formatul:
+- **Handshake obligatoriu.** La conectare StreamLayer trimite `{"filter":null,"format":"json","spatialReference":{"wkid":102100}}`. **Primul** mesaj primit de la server trebuie să răspundă cu `"format":"json"` și același `wkid`, altfel conexiunea se închide definitiv („Protocol violation. Handshake failed”). Clientul se abonează la broadcast abia după handshake.
+- **Fără reproiectare în SDK.** Geometria se trimite în Web Mercator (102100), convertită în backend **doar pentru afișare**. Calculele rămân în WGS84.
+- **Mesajele:** `{"type":"featureResult","features":[{geometry, attributes}]}`; `vehicle_id` = `trackIdField`; fără `objectIdField` (SDK-ul generează id-urile).
+- Rezerva cu `GraphicsLayer` nu e necesară.
 
 ## Modul demo
 
@@ -150,8 +178,10 @@ Pagini:
 - **Dispecer:** harta vitezelor (segmente colorate roșu → verde, slider pe oră), topul segmentelor problematice, statistici de punctualitate, zone slab deservite, formular de alerte, comutator mod demo.
 
 Implementare ArcGIS:
-- stații și trasee: `FeatureLayer` din ArcGIS Online;
-- vehicule live: `StreamLayer` conectat la `/ws/vehicles`; rezervă în caz că nu merge: `GraphicsLayer` actualizat din același canal;
+- stații și trasee: `FeatureLayer` din ArcGIS Online dacă URL-urile din `environment.ts` sunt completate, altfel `GeoJSONLayer` din `/data/*.geojson` (`frontend/public/data/`); același renderer în ambele cazuri (culoare după `route_type`);
+- fără cheie ArcGIS, basemap-ul e OSM (cheia e obligatorie pentru Route și Service Area);
+- fără config Firebase, `AuthService` nu inițializează Firebase: aplicația pornește și utilizatorul rămâne vizitator (`AuthNotConfiguredError` la login/register);
+- vehicule live: `StreamLayer` conectat la `/ws/vehicles` (vezi „WebSocket”), `spatialReference` 102100, renderer pe `route_id` cu culorile traseelor, popup minim (linie, vehicul, vechimea poziției); `short_name` și `route_type` vin din layer-ul de trasee, nu din mesaj; `purgeOptions.ageReceived` = 5 min;
 - popup stație: `PopupTemplate`, cu date din `/stops/{stop_id}/arrivals`;
 - harta vitezelor: `GraphicsLayer` construit din `segments.geometry` + `segment_speeds`;
 - ruta pe jos până la cea mai apropiată stație: `@arcgis/core/rest/route` + API-ul Geolocation al browserului;
@@ -176,3 +206,35 @@ Implementare ArcGIS:
 4. Funcționalități GIS avansate: StreamLayer și Service Area în interfață; timpii de sosire și vitezele pe segmente în logică.
 5. Autentificare și roluri (vizitator, călător, dispecer).
 6. Element distinctiv: istoricul și analiza rețelei (harta vitezelor).
+
+## Starea implementării
+
+Actualizată la 13 decembrie 2026. Fiecare membru își actualizează partea lui.
+
+### Petrișor (hartă și interfață)
+
+Făcut:
+- ETL GTFS → GeoJSON pentru liniile alese (+ `--publish`).
+- Harta cu stații și trasee (`GeoJSONLayer` / `FeatureLayer`), renderere, zoom pe trasee, popup minim pe stații.
+- `environment.ts` scos din git (example + `ensure-environment`).
+- Fallback `AuthService` fără Firebase.
+- `StreamLayer` pentru vehicule live, verificat cu un server de test; fix-ul de handshake și Web Mercator din backend (`ws.py`, `realtime.py`) propus spre review lui Andu.
+
+Urmează: testul StreamLayer cu lanțul real (după deblocările lui Andu), ruta pe jos și Service Area (necesită cheie ArcGIS), popup stații cu sosiri, roluri reale, paginile Favorite și Dispecer.
+
+### Andu (date și backend) – de completat de Andu
+
+Ce știm că lipsește, în ordinea priorității:
+1. **BLOCANT:** tabela `routes` e goală, iar cheia străină respinge salvarea în `vehicle_positions` → script care populează `routes` (și `stops`/`segments`) din GTFS.
+2. **BLOCANT:** backend-ul nu pornește fără `FIREBASE_CREDENTIALS` (`init_firebase` dă `KeyError`) → să pornească cu warning.
+3. `.env.example` complet: `RABBITMQ_*`, `POSTGRES_*`, `DATABASE_URL`, `GTFS_RT_VEHICLE_POSITIONS_URL`, `FIREBASE_CREDENTIALS`, `TRACKED_ROUTES`.
+4. Colectorul pornit continuu, ca să adune istoric (prioritate mare).
+5. Review la fix-ul `/ws/vehicles` (handshake + Web Mercator).
+6. Proiect Firebase comun și `GET /me` → `{ uid, email, role }` (deblochează rolurile).
+7. Trip Updates → `stb/delays` și `/stops/{id}/arrivals` (deblochează popup-ul cu sosiri).
+8. Sensul vehiculului din `trips.txt`; segmente, viteze, API de statistici.
+
+### Extinderi planificate (după ce funcționează fluxul pe cele 5 linii)
+
+- Mai multe linii sau alt set de linii: doar prin `TRACKED_ROUTES` + ETL.
+- Selector de linii în interfață (afișare live a altor linii STB, cu istoric doar pentru liniile urmărite): se decide împreună, pentru că ar extinde regula de scop.
