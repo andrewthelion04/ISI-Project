@@ -229,15 +229,31 @@ Urmează: testul StreamLayer cu lanțul real (după deblocările lui Andu), popu
 
 ### Andu (date și backend) – de completat de Andu
 
-Ce știm că lipsește, în ordinea priorității:
-1. **BLOCANT:** tabela `routes` e goală, iar cheia străină respinge salvarea în `vehicle_positions` → script care populează `routes` (și `stops`/`segments`) din GTFS.
-2. **BLOCANT:** backend-ul nu pornește fără `FIREBASE_CREDENTIALS` (`init_firebase` dă `KeyError`) → să pornească cu warning.
-3. `.env.example` complet: `RABBITMQ_*`, `POSTGRES_*`, `DATABASE_URL`, `GTFS_RT_VEHICLE_POSITIONS_URL`, `FIREBASE_CREDENTIALS`, `TRACKED_ROUTES`.
-4. Colectorul pornit continuu, ca să adune istoric (prioritate mare).
-5. Review la fix-ul `/ws/vehicles` (handshake + Web Mercator).
-6. Proiect Firebase comun și `GET /me` → `{ uid, email, role }` (deblochează rolurile).
-7. Trip Updates → `stb/delays` și `/stops/{id}/arrivals` (deblochează popup-ul cu sosiri).
-8. Sensul vehiculului din `trips.txt`; segmente, viteze, API de statistici.
+Ce știm că lipsește, în ordinea priorității. Primele patru pornesc istoricul; fiecare zi fără colector e istoric pierdut pentru harta vitezelor.
+1. **BLOCANT:** tabela `routes` e goală, iar cheia străină respinge salvarea în `vehicle_positions` → încărcarea `routes`, `stops` (și apoi `segments`) din GTFS, ca task separat, primul. Ideal din același ETL care produce GeoJSON-ul (`etl/gtfs_to_geojson.py`), ca harta și segmentele să folosească același shape și aceleași `stop_id`; de stabilit cine îl face.
+2. **BLOCANT:** în `mqtt_listener.py` (`_on_message`) poziția se salvează înainte de trimiterea pe `/ws/vehicles`, iar o eroare la salvare oprește și trimiterea → salvarea separată de broadcast (`try/except` doar în jurul salvării), ca o problemă de bază de date să nu oprească harta live.
+3. **BLOCANT:** backend-ul nu pornește fără `FIREBASE_CREDENTIALS` (`init_firebase` dă `KeyError`) → să pornească cu warning; rutele protejate răspund atunci cu eroare, restul merge.
+4. Colectorul pornit continuu, pe o mașină care nu intră în sleep (prioritate mare).
+5. `.env.example` complet: `RABBITMQ_*`, `POSTGRES_*`, `DATABASE_URL`, `GTFS_RT_VEHICLE_POSITIONS_URL`, `FIREBASE_CREDENTIALS`, `TRACKED_ROUTES`.
+6. Review la fix-ul `/ws/vehicles` (handshake + Web Mercator) și un test cu flask-sock real.
+7. Proiect Firebase comun, `GET /me` → `{ uid, email, role }` și două conturi de test (`calator`, `dispecer`, rolul setat în `users`). Deblochează rolurile din interfață și testarea `/favorites`, `/alerts`, `/demo` (acum netestabile fără token).
+8. `POST /favorites`: 400/404 pentru `route_id` / `stop_id` inexistent, nu 500 din cheia străină.
+9. Sensul vehiculului din `trips.txt` prin `trip_id`, ca task separat: îl folosesc salvarea pozițiilor, alerta „vehiculul e la 2 stații” și un eventual planificator.
+10. Trip Updates → `stb/delays`, upsert în `arrival_delays` și `/stops/{id}/arrivals` (deblochează popup-ul cu sosiri). Punctualitatea depinde de aceste date, nu de viteze.
+11. Segmente, viteze, API de statistici (harta vitezelor, elementul distinctiv).
+
+De discutat (necesită acordul ambilor):
+- Pozițiile brute se salvează **fără** `segment_id`, iar atribuirea pe segmente se face ulterior, în lot, din istoric. Colectarea poate începe imediat, fără să aștepte segmentele. Contrazice „`segment_id` se atribuie la salvare” din „Baza de date”; dacă o acceptăm, se actualizează acea secțiune.
+
+Legătura cu frontend-ul (contracte de respectat):
+- **Identificatori comuni:** `route_id`, `stop_id` și numele stațiilor sunt identice în PostgreSQL și în layerele din ArcGIS Online (aceeași arhivă GTFS, aceleași `TRACKED_ROUTES`). Popup-ul stației, favoritele și sosirile se leagă după ele. În layer-ul de stații, câmpul `routes` conține `short_name`-urile liniilor, separate prin „, ”.
+- **`/stops/{stop_id}/arrivals`** (format propus, de confirmat): `{ "stop_id": "...", "arrivals": [ { "route_id": "...", "short_name": "...", "minutes": 4, "live": true } ] }`; pentru o linie fără estimare live, `"minutes": null, "live": false` (afișat „fără date live”).
+- **`GET /me`** trebuie să existe înainte de paginile Favorite și Dispecer.
+- **Planificatorul A → B (`GET /plan`), dacă îl păstrăm:**
+  - porțiunile pe jos au coordonatele de capăt și o estimare calculată în backend (Haversine, ~5 km/h); ruta exactă o desenează frontend-ul cu `WalkingService`, doar pentru varianta aleasă, ca să nu consume credite ArcGIS;
+  - porțiunile cu vehiculul includ geometria (LineString GeoJSON), `short_name` și `route_type`; `segment_ids` singure nu ajung, pentru că geometria segmentelor e accesibilă doar dispecerului;
+  - stațiile din răspuns sunt obiecte `{ stop_id, name, lat, lon }`;
+  - `total_min` e marcat ca estimare.
 
 ### Extinderi planificate (după ce funcționează fluxul pe cele 5 linii)
 
