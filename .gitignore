@@ -1,0 +1,9 @@
+# Secrets (template: .env.example)
+.env
+
+# ETL output is generated from the GTFS archive (keep the folder via .gitkeep)
+etl/output/*
+!etl/output/.gitkeep
+
+# Copies of etl/output/*.geojson made by `gtfs_to_geojson.py --publish`
+frontend/public/data/
