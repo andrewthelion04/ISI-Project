@@ -51,6 +51,82 @@ function stopsRenderer() {
   });
 }
 
+/** route_id -> line info. Vehicle messages carry only route_id, so this comes from the routes layer. */
+interface RouteInfo {
+  shortName: string;
+  routeType: number;
+}
+
+async function loadRouteInfo(layer: FeatureLayer | GeoJSONLayer): Promise<Map<string, RouteInfo>> {
+  const { features } = await layer.queryFeatures({
+    where: '1=1',
+    outFields: ['route_id', 'short_name', 'route_type'],
+    returnGeometry: false,
+  });
+  const routes = new Map<string, RouteInfo>();
+  for (const { attributes: a } of features) {
+    routes.set(String(a['route_id']), { shortName: String(a['short_name']), routeType: Number(a['route_type']) });
+  }
+  return routes;
+}
+
+function vehicleSymbol(color: string) {
+  return new SimpleMarkerSymbol({
+    style: 'circle',
+    size: 12,
+    color,
+    outline: new SimpleLineSymbol({ color: '#FFFFFF', width: 2 }),
+  });
+}
+
+/** Same colours as the routes (by route_type), keyed by route_id because that is what vehicles carry. */
+function vehiclesRenderer(routes: Map<string, RouteInfo>) {
+  return new UniqueValueRenderer({
+    field: 'route_id',
+    defaultSymbol: vehicleSymbol('#6B7280'),
+    defaultLabel: 'Altă linie',
+    uniqueValueInfos: [...routes].map(([routeId, route]) => {
+      const style = ROUTE_TYPE_STYLES.find((s) => s.value === route.routeType);
+      return new UniqueValueInfo({
+        value: routeId,
+        label: `${style?.label ?? 'Linia'} ${route.shortName}`,
+        symbol: vehicleSymbol(style?.color ?? '#6B7280'),
+      });
+    }),
+  });
+}
+
+/** "acum 25 s" / "acum 3 min" from the ISO UTC timestamp of the position. */
+function formatAge(isoTimestamp: string): string {
+  const seconds = Math.max(0, Math.round((Date.now() - Date.parse(isoTimestamp)) / 1000));
+  if (Number.isNaN(seconds)) return 'necunoscut';
+  return seconds < 60 ? `acum ${seconds} s` : `acum ${Math.floor(seconds / 60)} min`;
+}
+
+/** Minimal vehicle popup. Built with textContent: the values come from the external feed. */
+function vehiclesPopup(routes: Map<string, RouteInfo>) {
+  return new PopupTemplate({
+    title: 'Vehicul live',
+    outFields: ['*'],
+    content: ({ graphic }: { graphic: { attributes: Record<string, unknown> } }) => {
+      const a = graphic.attributes;
+      const route = routes.get(String(a['route_id']));
+      const rows: [string, string][] = [
+        ['Linia', route?.shortName ?? String(a['route_id'])],
+        ['Vehicul', String(a['vehicle_id'])],
+        ['Poziție', formatAge(String(a['timestamp']))],
+      ];
+      const el = document.createElement('div');
+      for (const [label, value] of rows) {
+        const row = el.appendChild(document.createElement('div'));
+        row.appendChild(document.createElement('b')).textContent = `${label}: `;
+        row.appendChild(document.createTextNode(value));
+      }
+      return el;
+    },
+  });
+}
+
 /** Minimal stop popup. Arrivals from /stops/{stop_id}/arrivals come in a separate task. */
 function stopsPopup() {
   return new PopupTemplate({ title: '{name}', content: 'Linii: {routes}' });
@@ -99,26 +175,46 @@ export class MapPage {
     map.addMany([routesLayer, stopsLayer]);
     this.zoomToRoutes(mapEl, routesLayer);
 
-    // TODO: verify StreamLayer webSocketUrl message format; fallback = GraphicsLayer on the same channel
-    map.add(
-      new StreamLayer({
-        title: 'Vehicule live',
-        webSocketUrl: `${environment.wsUrl}/vehicles`,
-        geometryType: 'point',
-        spatialReference: { wkid: 4326 },
-        objectIdField: 'oid',
-        timeInfo: { trackIdField: 'vehicle_id' },
-        fields: [
-          { name: 'oid', type: 'oid' },
-          { name: 'vehicle_id', type: 'string' },
-          { name: 'route_id', type: 'string' },
-          { name: 'trip_id', type: 'string' },
-        ],
-        purgeOptions: { displayCount: 10000 },
-      }),
-    );
+    // Custom WebSocket, checked against @arcgis/core 5.2 (WebSocketConnection): the backend answers
+    // the handshake with the view's wkid and sends geometries in Web Mercator (no client reprojection).
+    // No objectIdField / 'oid' field: the messages carry no OID, so the SDK generates one per feature.
+    const routeInfo = new Map<string, RouteInfo>();
+    const vehiclesLayer = new StreamLayer({
+      title: 'Vehicule live',
+      webSocketUrl: `${environment.wsUrl}/vehicles`,
+      geometryType: 'point',
+      spatialReference: { wkid: 102100 },
+      timeInfo: { trackIdField: 'vehicle_id' },
+      fields: [
+        { name: 'vehicle_id', type: 'string' },
+        { name: 'route_id', type: 'string' },
+        { name: 'trip_id', type: 'string' },
+        { name: 'bearing', type: 'double' },
+        { name: 'timestamp', type: 'string' },
+      ],
+      // One observation per vehicle (default maxObservations = 1); drop vehicles silent for 5 min.
+      purgeOptions: { displayCount: 10000, ageReceived: 5 },
+      renderer: vehiclesRenderer(routeInfo),
+      popupTemplate: vehiclesPopup(routeInfo),
+    });
+    map.add(vehiclesLayer);
+    this.styleVehicles(vehiclesLayer, routesLayer, routeInfo);
 
     // TODO: filters by route and vehicle type
+  }
+
+  /** Colours vehicles like their routes once the routes layer is loaded (the popup reads the same map). */
+  private async styleVehicles(
+    vehiclesLayer: StreamLayer,
+    routesLayer: FeatureLayer | GeoJSONLayer,
+    routeInfo: Map<string, RouteInfo>,
+  ) {
+    try {
+      for (const [id, info] of await loadRouteInfo(routesLayer)) routeInfo.set(id, info);
+      vehiclesLayer.renderer = vehiclesRenderer(routeInfo);
+    } catch (err) {
+      console.warn('[STB Live] Could not read line info for the vehicle renderer:', err);
+    }
   }
 
   private async zoomToRoutes(mapEl: HTMLArcgisMapElement, layer: FeatureLayer | GeoJSONLayer) {
