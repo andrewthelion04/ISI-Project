@@ -39,6 +39,9 @@ testem.log
 /typings
 __screenshots__/
 
+# Local config with keys (template: src/environments/environment.example.ts)
+/src/environments/environment.ts
+
 # System files
 .DS_Store
 Thumbs.db
