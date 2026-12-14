@@ -98,6 +98,9 @@ cd ../collector && python3 -m venv .venv && .venv/bin/pip install -r requirement
 caffeinate -is .venv/bin/python collector.py           # colectorul
 ```
 
+O bază creată înainte de 14 decembrie 2026 are nevoie, o singură dată, de constrângerea nouă (`init-db` nu modifică tabele existente):
+`docker compose exec postgres psql -U stb -d stb -c "DELETE FROM vehicle_positions a USING vehicle_positions b WHERE a.vehicle_id = b.vehicle_id AND a.recorded_at = b.recorded_at AND a.id > b.id; ALTER TABLE vehicle_positions ADD CONSTRAINT vehicle_positions_vehicle_id_recorded_at_key UNIQUE (vehicle_id, recorded_at);"`
+
 Cheia de service account Firebase stă în afara repository-ului (la Andu: `~/secrets/stb-firebase.json`), iar calea ei se pune în `FIREBASE_CREDENTIALS`. Rolul de dispecer se dă după primul login: `flask --app run set-role <email> dispecer`.
 
 Istoricul se strânge doar cât rulează toate patru (broker, Postgres, backend, colector): mesajele de poziție au QoS 0 și nu se păstrează dacă backend-ul e oprit. `caffeinate -s` ține Mac-ul treaz doar la priză; pe baterie sau cu capacul închis intră în sleep, iar colectorul reia singur după trezire.
@@ -150,7 +153,7 @@ Pentru poziții, QoS 0 este suficient: următoarea poziție vine oricum la urmă
 - `routes(route_id PK, short_name, route_type)` – liniile alese, din GTFS static.
 - `stops(stop_id PK, name, lat, lon)` – stațiile liniilor alese.
 - `segments(id PK, route_id FK, direction_id, sequence, from_stop_id FK→stops, to_stop_id FK→stops, length_m, geometry)` – porțiunea dintre două stații consecutive, pe fiecare sens, în ordinea parcurgerii. `geometry` este LineString GeoJSON (text), folosit pe harta vitezelor. Se regenerează cu ETL + `flask load-static`; reîncărcarea golește `segment_speeds` și `vehicle_positions.segment_id` (derivate, se recalculează din istoric).
-- `vehicle_positions(id PK, vehicle_id, trip_id, route_id FK, direction_id, segment_id FK nullable, lat, lon, recorded_at)` – istoricul pozițiilor reale. Pozițiile se salvează fără `segment_id`; acesta se atribuie ulterior, în lot, din istoric, de job-ul care recalculează `segment_speeds`.
+- `vehicle_positions(id PK, vehicle_id, trip_id, route_id FK, direction_id, segment_id FK nullable, lat, lon, recorded_at)`, UNIQUE `(vehicle_id, recorded_at)` – istoricul pozițiilor reale; o poziție repetată de feed se ignoră (`ON CONFLICT DO NOTHING`). Pozițiile se salvează fără `segment_id`; acesta se atribuie ulterior, în lot, din istoric, de job-ul care recalculează `segment_speeds`.
 - `segment_speeds(segment_id FK, hour, avg_speed_kmh, samples)`, PK `(segment_id, hour)` – agregat recalculat periodic de backend din `vehicle_positions` (ultimele 7 zile, la 30 min și la pornire; manual cu `flask compute-speeds`). `hour` e ora locală a trecerii prin stația de început. Harta vitezelor citește **doar** de aici, niciodată din pozițiile brute.
 - `arrival_delays(id PK, trip_id, route_id FK, stop_id FK, service_date, delay_s, observed_at)`, UNIQUE `(trip_id, stop_id, service_date)` – se păstrează ultima estimare (upsert), ca aceeași întârziere să nu fie numărată de mai multe ori.
 - `users(uid PK, email, role)` – `uid` vine de la Firebase; `role` ∈ {`calator`, `dispecer`}. Vizitatorul nu are cont.
@@ -277,7 +280,7 @@ Urmează: testul StreamLayer cu lanțul real (după deblocările lui Andu), popu
 
 Făcut:
 - `routes`, `stops`, `segments` în PostgreSQL din ieșirea ETL-ului (`flask load-static`); verificat: 5 linii, 300 de stații, 300 de segmente, toate `stop_id` valide, suma segmentelor = 98–100% din shape pe fiecare sens, încărcare repetabilă.
-- Broadcast-ul pe `/ws/vehicles` nu mai depinde de salvare; pozițiile repetate de feed (același vehicul, același timestamp) nu se mai salvează; sumar în log la 5 min. Verificat: un mesaj cu `route_id` inexistent ajunge pe WebSocket, iar eroarea de cheie străină apare doar în log.
+- Broadcast-ul pe `/ws/vehicles` nu mai depinde de salvare; pozițiile repetate de feed (același vehicul, același timestamp) nu se mai salvează (UNIQUE în DB, verificat și după repornirea backend-ului); sumar în log la 5 min. Verificat: un mesaj cu `route_id` inexistent ajunge pe WebSocket, iar eroarea de cheie străină apare doar în log.
 - Backend-ul pornește fără Firebase (warning, rutele protejate → 503) și fără broker (se reconectează). Verificat cu `curl`.
 - `.env` încărcat cu python-dotenv; `.env.example` complet; CORS și erori JSON. Verificat: preflight `OPTIONS` din `localhost:4200` primește antetele CORS.
 - Colectorul rulează cu date reale și completează `direction_id` din `etl/output/trips.csv`. Verificat: 58–63 de vehicule pe ciclu, toate cu sens; pozițiile ajung în `vehicle_positions` pe toate cele 5 linii, fără duplicate; reia singur după o cădere de rețea.
@@ -298,7 +301,6 @@ Decizii:
 Ce lipsește, în ordinea priorității:
 1. `arrival_delays` și punctualitatea (vezi „De discutat”).
 2. Service Alerts → `stb/alerts` → `alerts` (`source = tpbi`), modul demo și simulatorul (prioritate mică).
-3. Dedupe-ul pozițiilor e în memorie: la repornirea backend-ului poate intra o dată aceeași poziție (inofensiv pentru calcule, perechile cu Δt = 0 se ignoră). Dacă deranjează: UNIQUE `(vehicle_id, recorded_at)`, schimbare de schemă.
 
 De discutat:
 - Feed-ul TPBI nu trimite `delay` în Trip Updates, doar ora prezisă. Pentru `arrival_delays` (punctualitate), întârzierea s-ar calcula ca oră prezisă − oră din orarul static (`stop_times.txt`, exportat de ETL pentru liniile urmărite). Nu e o rezervă pentru sosiri (care rămân doar live), dar folosește orarul static: de decis înainte de punctualitate.
