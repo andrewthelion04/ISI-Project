@@ -2,10 +2,10 @@
 from flask import Blueprint, abort, g, jsonify, request
 from sqlalchemy import select
 
-from . import realtime
+from . import arrivals, realtime
 from .auth import require_role
 from .db import Session
-from .models import Alert, Favorite, Route
+from .models import Alert, Favorite, Route, Stop
 
 api = Blueprint("api", __name__, url_prefix="/api/v1")
 
@@ -20,9 +20,9 @@ def list_routes():
 
 @api.get("/stops/<stop_id>/arrivals")
 def stop_arrivals(stop_id):
-    # TODO: compute minutes to next vehicle from realtime.state["trip_updates"];
-    # mark routes without a live estimate as "fără date live" (no fallback to static schedule).
-    return jsonify({"stop_id": stop_id, "arrivals": []})
+    if Session.get(Stop, stop_id) is None:
+        abort(404, "Stația nu există.")
+    return jsonify({"stop_id": stop_id, "arrivals": arrivals.next_arrivals(stop_id)})
 
 
 # ---------- Traveler (calator) ----------

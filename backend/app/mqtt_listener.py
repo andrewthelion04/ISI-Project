@@ -8,7 +8,7 @@ from datetime import datetime
 
 import paho.mqtt.client as mqtt
 
-from . import realtime
+from . import arrivals, realtime
 from .db import Session
 from .models import VehiclePosition
 
@@ -44,8 +44,8 @@ def _on_message(client, userdata, message):
             if realtime.state["demo"]:
                 realtime.broadcast("vehicles", realtime.to_stream_feature(msg))
         elif topic == "stb/delays":
-            realtime.state["trip_updates"][(msg["trip_id"], msg["stop_id"])] = msg
-            # TODO: upsert into arrival_delays (UNIQUE trip_id, stop_id, service_date)
+            realtime.state["trip_updates"][msg["trip_id"]] = msg
+            # arrival_delays is not filled yet: the TPBI feed has no delay field (see CLAUDE.md).
         elif topic == "stb/alerts":
             # TODO: store in alerts (source = tpbi) if new
             realtime.broadcast("alerts", msg)
@@ -87,6 +87,8 @@ def _log_summary() -> None:
         _last_summary = time.monotonic()
         log.info("positions in the last %d s: %s", SUMMARY_EVERY_S, dict(_counts))
         _counts.clear()
+        arrivals.prune_stale()
+        log.info("trip updates in memory: %d", len(realtime.state["trip_updates"]))
 
 
 def start() -> mqtt.Client:
