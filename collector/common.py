@@ -32,6 +32,11 @@ def connect_mqtt(client_id: str) -> mqtt.Client:
     return client
 
 
+def iso_utc(ts_posix: int) -> str:
+    """GTFS-RT POSIX timestamp -> ISO 8601 UTC string, as used in every MQTT message."""
+    return datetime.fromtimestamp(ts_posix, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def position_message(vehicle_id, trip_id, route_id, direction_id, lat, lon, bearing, ts_posix) -> dict:
     return {
         "vehicle_id": str(vehicle_id),
@@ -41,7 +46,7 @@ def position_message(vehicle_id, trip_id, route_id, direction_id, lat, lon, bear
         "lat": lat,
         "lon": lon,
         "bearing": bearing,
-        "timestamp": datetime.fromtimestamp(ts_posix, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "timestamp": iso_utc(ts_posix),
     }
 
 

@@ -16,6 +16,7 @@ from common import (
     TOPIC_DELAYS,
     TOPIC_VEHICLES,
     connect_mqtt,
+    iso_utc,
     position_message,
     publish_json,
     tracked_routes,
@@ -74,11 +75,45 @@ def publish_vehicle_positions(client, routes: set[str], directions: dict[str, in
 
 
 def publish_trip_updates(client, routes: set[str], directions: dict[str, int]) -> None:
+    """One message per trip on stb/delays, with the predicted arrival at each remaining stop.
+
+    The TPBI feed gives absolute times (arrival.time) and no delay, so delay_s is null for now.
+    """
     url = os.environ.get("GTFS_RT_TRIP_UPDATES_URL")
     if not url:
         return
-    # TODO: parse TripUpdate.stop_time_update and publish one message per (trip_id, stop_id) on TOPIC_DELAYS
-    _ = (client, routes, TOPIC_DELAYS)
+    feed = fetch_feed(url)
+    published = 0
+    for entity in feed.entity:
+        if not entity.HasField("trip_update"):
+            continue
+        tu = entity.trip_update
+        if routes and tu.trip.route_id not in routes:
+            continue
+        stops = []
+        for stu in tu.stop_time_update:
+            event = stu.arrival if stu.HasField("arrival") else stu.departure if stu.HasField("departure") else None
+            if event is None or not stu.stop_id:
+                continue
+            stops.append({
+                "stop_id": stu.stop_id,
+                "stop_sequence": stu.stop_sequence if stu.HasField("stop_sequence") else None,
+                "arrival_time": iso_utc(event.time) if event.HasField("time") else None,
+                "delay_s": event.delay if event.HasField("delay") else None,
+            })
+        msg = {
+            "trip_id": tu.trip.trip_id,
+            "route_id": tu.trip.route_id,
+            "direction_id": tu.trip.direction_id if tu.trip.HasField("direction_id") else directions.get(tu.trip.trip_id),
+            "start_date": tu.trip.start_date or None,
+            "vehicle_id": tu.vehicle.id or None,
+            "timestamp": iso_utc(tu.timestamp or feed.header.timestamp),
+            "stops": stops,
+        }
+        publish_json(client, TOPIC_DELAYS, msg)
+        published += 1
+    log.info("trip updates: header.timestamp=%s, %d entities, %d published",
+             feed.header.timestamp, len(feed.entity), published)
 
 
 def publish_service_alerts(client, routes: set[str], directions: dict[str, int]) -> None:
