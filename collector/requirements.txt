@@ -1,3 +1,4 @@
 requests
 gtfs-realtime-bindings
 paho-mqtt>=2.0
+python-dotenv

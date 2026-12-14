@@ -1,7 +1,8 @@
 import logging
 import os
 
-from flask import Flask
+from flask import Flask, jsonify, request
+from werkzeug.exceptions import HTTPException
 
 from .db import Base, Session, engine
 
@@ -15,6 +16,23 @@ def create_app() -> Flask:
 
     app.register_blueprint(api)
     sock.init_app(app)
+
+    cors_origin = os.environ.get("CORS_ORIGIN", "http://localhost:4200")
+
+    @app.after_request
+    def add_cors_headers(response):
+        # The Angular dev server (another origin) calls the API directly; preflight requests
+        # (OPTIONS, sent because of the Authorization header) are answered by Flask automatically.
+        if request.headers.get("Origin") == cors_origin:
+            response.headers["Access-Control-Allow-Origin"] = cors_origin
+            response.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
+            response.headers["Access-Control-Allow-Methods"] = "GET, POST, DELETE, OPTIONS"
+            response.headers["Vary"] = "Origin"
+        return response
+
+    @app.errorhandler(HTTPException)
+    def json_error(e: HTTPException):
+        return jsonify({"error": e.name, "status": e.code, "message": e.description}), e.code
 
     @app.teardown_appcontext
     def remove_session(exc=None):

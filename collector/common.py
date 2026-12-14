@@ -6,8 +6,12 @@ Do not change it without agreement from both team members (see CLAUDE.md).
 import json
 import os
 from datetime import datetime, timezone
+from pathlib import Path
 
 import paho.mqtt.client as mqtt
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 TOPIC_VEHICLES = "stb/vehicles/{route_id}"
 TOPIC_DEMO = "stb/demo/{route_id}"
