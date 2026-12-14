@@ -7,3 +7,9 @@ etl/output/*
 
 # Copies of etl/output/*.geojson made by `gtfs_to_geojson.py --publish`
 frontend/public/data/
+
+# Python and OS artifacts
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
