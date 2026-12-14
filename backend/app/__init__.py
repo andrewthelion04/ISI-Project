@@ -27,6 +27,12 @@ def create_app() -> Flask:
         Base.metadata.create_all(engine)
         print("Tables created.")
 
+    @app.cli.command("load-static")
+    def load_static():
+        """Load routes, stops and segments from etl/output (run the ETL first)."""
+        from .static_data import load
+        print("Loaded:", load())
+
     # Skip background services for CLI commands like `flask init-db`.
     if os.environ.get("STB_START_SERVICES", "1") == "1":
         from . import mqtt_listener
