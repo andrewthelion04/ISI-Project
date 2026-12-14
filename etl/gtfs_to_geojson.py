@@ -10,12 +10,17 @@ Output (etl/output/):
     routes.geojson  - one LineString per (route_id, direction_id): the most frequent shape
                       among that route's trips in that direction
     stops.geojson   - one Point per stop served by the trips that use those shapes
+    segments.geojson - one LineString per pair of consecutive stops (per route and direction), cut
+                      from the chosen shape, with length_m (Haversine); loaded into the DB by the
+                      backend (`flask load-static`)
+    trips.csv       - trip_id, route_id, direction_id for every trip of the tracked routes; the
+                      collector fills direction_id from it (missing in the realtime feed)
 
---publish also copies both files to frontend/public/data/, where Angular serves them at /data/.
+--publish also copies routes.geojson and stops.geojson to frontend/public/data/, where Angular
+serves them at /data/.
 
 GTFS files are large: everything is streamed row by row with the csv module
 (the zip archive is read directly, without extracting it to disk).
-TODO: also emit segments (stop -> stop, per direction, with length_m via Haversine) for the DB.
 """
 import csv
 import io
@@ -25,12 +30,20 @@ import shutil
 import sys
 import zipfile
 from collections import Counter, defaultdict
+from math import asin, cos, radians, sin, sqrt
 from pathlib import Path
 
 ETL_DIR = Path(__file__).resolve().parent
 OUT_DIR = ETL_DIR / "output"
 PUBLISH_DIR = ETL_DIR.parent / "frontend" / "public" / "data"
-OUTPUT_FILES = ("routes.geojson", "stops.geojson")
+OUTPUT_FILES = ("routes.geojson", "stops.geojson")  # published to the frontend
+EARTH_RADIUS_M = 6_371_008.8
+# A stop is matched on the shape at most this far (along the shape) after the previous stop, so a
+# line that passes the same place twice (e.g. the tram 1 ring) is not matched on the later pass.
+MAX_STOP_GAP_M = 3000
+# Segments whose end stop is farther than this from the shape are skipped (the shape does not cover
+# them, e.g. a terminal loop that the shape leaves out).
+MAX_STOP_OFFSET_M = 100
 
 
 # Intentional copy of tracked_routes() from collector/common.py, so the ETL does not depend on
@@ -62,6 +75,66 @@ def line_sort_key(short_name: str):
     return (0, int(short_name), "") if short_name.isdigit() else (1, 0, short_name)
 
 
+def haversine_m(lon1: float, lat1: float, lon2: float, lat2: float) -> float:
+    """Geodesic distance on WGS84 coordinates (same formula as backend/app/geo.py)."""
+    dlat = radians(lat2 - lat1)
+    dlon = radians(lon2 - lon1)
+    a = sin(dlat / 2) ** 2 + cos(radians(lat1)) * cos(radians(lat2)) * sin(dlon / 2) ** 2
+    return 2 * EARTH_RADIUS_M * asin(sqrt(a))
+
+
+def project(pts: list[tuple[float, float]], i: int, lon: float, lat: float) -> tuple[float, float, float]:
+    """Closest point to (lon, lat) on the shape edge pts[i] -> pts[i+1]: (t in [0, 1], lon, lat).
+
+    Uses a local flat approximation only to find the closest point; distances stay Haversine.
+    """
+    (x1, y1), (x2, y2) = pts[i], pts[i + 1]
+    k = cos(radians(lat))
+    dx, dy = (x2 - x1) * k, y2 - y1
+    norm = dx * dx + dy * dy
+    t = 0.0 if norm == 0 else max(0.0, min(1.0, ((lon - x1) * k * dx + (lat - y1) * dy) / norm))
+    return t, x1 + t * (x2 - x1), y1 + t * (y2 - y1)
+
+
+def cut_segments(pts: list[tuple[float, float]], stops: list[tuple[str, float, float]]):
+    """Cuts a shape into stop-to-stop LineStrings.
+
+    pts: shape points (lon, lat) in order; stops: (stop_id, lon, lat) in travel order.
+    Each stop is matched on the closest shape edge at or after the previous stop's edge, looking at
+    most MAX_STOP_GAP_M ahead. Returns [(from_stop, to_stop, coords, length_m)] and the ids of the
+    stops farther than MAX_STOP_OFFSET_M from the shape; segments touching those stops are skipped.
+    """
+    cum = [0.0]
+    for a, b in zip(pts, pts[1:]):
+        cum.append(cum[-1] + haversine_m(*a, *b))
+
+    matches = []  # (edge index, t, lon, lat)
+    edge, off_shape = 0, set()
+    for _, lon, lat in stops:
+        best = None
+        j = edge
+        while j < len(pts) - 1 and (j == edge or cum[j] - cum[edge] <= MAX_STOP_GAP_M):
+            t, plon, plat = project(pts, j, lon, lat)
+            d = haversine_m(lon, lat, plon, plat)
+            if best is None or d < best[0]:
+                best = (d, j, t, plon, plat)
+            j += 1
+        d, edge, t, plon, plat = best
+        if d > MAX_STOP_OFFSET_M:
+            off_shape.add(len(matches))
+        matches.append((edge, t, plon, plat))
+
+    segments = []
+    for k in range(len(stops) - 1):
+        if k in off_shape or k + 1 in off_shape:
+            continue
+        (e1, _, lon1, lat1), (e2, _, lon2, lat2) = matches[k], matches[k + 1]
+        coords = [[lon1, lat1]] + [list(p) for p in pts[e1 + 1:e2 + 1]] + [[lon2, lat2]]
+        length = sum(haversine_m(*a, *b) for a, b in zip(coords, coords[1:]))
+        segments.append((stops[k][0], stops[k + 1][0], coords, length))
+    return segments, [stops[k][0] for k in sorted(off_shape)]
+
+
 def main(source: Path, publish: bool) -> None:
     route_ids = tracked_routes()
     if not route_ids:
@@ -79,8 +152,12 @@ def main(source: Path, publish: bool) -> None:
     shape_counts: dict[tuple[str, int], Counter] = defaultdict(Counter)
     headsigns: dict[str, Counter] = defaultdict(Counter)
     trip_shape: dict[str, str] = {}
+    trip_rows: list[tuple[str, str, int]] = []  # (trip_id, route_id, direction_id) -> trips.csv
     for t in gtfs.rows("trips.txt"):
-        if t["route_id"] not in routes or not t.get("shape_id"):
+        if t["route_id"] not in routes:
+            continue
+        trip_rows.append((t["trip_id"], t["route_id"], int(t.get("direction_id") or 0)))
+        if not t.get("shape_id"):
             continue
         key = (t["route_id"], int(t.get("direction_id") or 0))
         shape_counts[key][t["shape_id"]] += 1
@@ -101,10 +178,17 @@ def main(source: Path, publish: bool) -> None:
     # Stops served by the trips that run on the chosen shapes (so stops match the drawn lines).
     trip_route = {trip_id: shape_route[s] for trip_id, s in trip_shape.items() if s in shape_route}
     stop_routes: dict[str, set[str]] = defaultdict(set)
+    trip_stops: dict[str, list[tuple[int, str]]] = defaultdict(list)
     for st in gtfs.rows("stop_times.txt"):
         route_id = trip_route.get(st["trip_id"])
         if route_id:
             stop_routes[st["stop_id"]].add(route_id)
+            trip_stops[st["trip_id"]].append((int(st["stop_sequence"]), st["stop_id"]))
+
+    # Segments follow the most frequent stop sequence among the trips on each chosen shape.
+    shape_sequences: dict[str, Counter] = defaultdict(Counter)
+    for trip_id, seq in trip_stops.items():
+        shape_sequences[trip_shape[trip_id]][tuple(stop_id for _, stop_id in sorted(seq))] += 1
 
     route_features = []
     for (route_id, direction_id), shape_id in sorted(chosen.items()):
@@ -124,10 +208,12 @@ def main(source: Path, publish: bool) -> None:
         })
 
     stop_features = []
+    stop_coords: dict[str, tuple[float, float]] = {}
     for s in gtfs.rows("stops.txt"):
         served_by = stop_routes.get(s["stop_id"])
         if not served_by:
             continue
+        stop_coords[s["stop_id"]] = (float(s["stop_lon"]), float(s["stop_lat"]))
         names = sorted({routes[rid]["route_short_name"] for rid in served_by}, key=line_sort_key)
         stop_features.append({
             "type": "Feature",
@@ -136,15 +222,45 @@ def main(source: Path, publish: bool) -> None:
         })
     stop_features.sort(key=lambda f: f["properties"]["stop_id"])
 
+    segment_features = []
+    for (route_id, direction_id), shape_id in sorted(chosen.items()):
+        sequence = shape_sequences[shape_id].most_common(1)[0][0]
+        pts = [(lon, lat) for _, lon, lat in sorted(shape_pts[shape_id])]
+        cuts, off_shape = cut_segments(pts, [(sid, *stop_coords[sid]) for sid in sequence])
+        total = sum(c[3] for c in cuts)
+        print(f"segments {routes[route_id]['route_short_name']:>4} dir {direction_id}: {len(cuts)} segments, "
+              f"{total / 1000:.1f} km" + (f", SKIPPED stops off the shape: {off_shape}" if off_shape else ""))
+        for i, (from_stop, to_stop, coords, length) in enumerate(cuts):
+            segment_features.append({
+                "type": "Feature",
+                "geometry": {"type": "LineString", "coordinates": coords},
+                "properties": {
+                    "route_id": route_id,
+                    "direction_id": direction_id,
+                    "sequence": i,
+                    "from_stop_id": from_stop,
+                    "to_stop_id": to_stop,
+                    "length_m": round(length, 1),
+                },
+            })
+
     OUT_DIR.mkdir(exist_ok=True)
-    for name, feats in zip(OUTPUT_FILES, (route_features, stop_features)):
+    collections = (("routes.geojson", route_features), ("stops.geojson", stop_features),
+                   ("segments.geojson", segment_features))
+    for name, feats in collections:
         text = json.dumps({"type": "FeatureCollection", "features": feats}, ensure_ascii=False)
         (OUT_DIR / name).write_text(text, encoding="utf-8")
+    with open(OUT_DIR / "trips.csv", "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(("trip_id", "route_id", "direction_id"))
+        writer.writerows(sorted(trip_rows))
 
     lines = ", ".join(f"{routes[rid]['route_short_name']} ({rid})" for rid in sorted(routes, key=lambda x: line_sort_key(routes[x]["route_short_name"])))
-    print(f"lines:  {len(routes)}  [{lines}]")
-    print(f"shapes: {len(route_features)}  -> {OUT_DIR / 'routes.geojson'}")
-    print(f"stops:  {len(stop_features)}  -> {OUT_DIR / 'stops.geojson'}")
+    print(f"lines:    {len(routes)}  [{lines}]")
+    print(f"shapes:   {len(route_features)}  -> {OUT_DIR / 'routes.geojson'}")
+    print(f"stops:    {len(stop_features)}  -> {OUT_DIR / 'stops.geojson'}")
+    print(f"segments: {len(segment_features)}  -> {OUT_DIR / 'segments.geojson'}")
+    print(f"trips:    {len(trip_rows)}  -> {OUT_DIR / 'trips.csv'}")
 
     if publish:
         PUBLISH_DIR.mkdir(parents=True, exist_ok=True)
