@@ -158,6 +158,7 @@ Pentru poziții, QoS 0 este suficient: următoarea poziție vine oricum la urmă
 ## Reguli de calcul
 
 - **Distanțe:** geodezic (formula Haversine) pe coordonate WGS84. Nu calcula niciodată distanțe sau viteze în coordonatele Web Mercator ale hărții (la latitudinea Bucureștiului, distanțele ar ieși cu ~40% mai mari).
+- **Viteza pe linie (pe ore):** perechi de poziții consecutive ale aceluiași vehicul pe aceeași cursă, cu 10–300 s între ele și sub 80 km/h; media pe oră = distanța totală / timpul total (viteza comercială, cu opririle incluse). Se calculează la cerere, din `vehicle_positions`, pe ultimele `days` zile.
 - **Viteza pe segment:** lungimea segmentului împărțită la timpul dintre trecerea aceleiași curse (`trip_id`) prin stația de început și prin cea de final. Mediile pe oră se scriu în `segment_speeds`.
 - **Timpii de sosire:** din ultimele Trip Updates, ținute în memorie de backend. Dacă pentru o linie nu există estimare live, răspunsul marchează linia „fără date live”. Nu există rezervă pe orarul static.
 - **Timpuri:** GTFS-RT folosește timestamp-uri POSIX (UTC). Afișarea se face în ora locală `Europe/Bucharest`.
@@ -173,6 +174,7 @@ Călător:
 - `GET /routes/{route_id}/punctuality` – întârzierea medie pe intervale orare
 
 Dispecer:
+- `GET /stats/route-speeds?days=7` – viteza medie pe linie, pe ore locale: `{ "days", "routes": [ { "route_id", "short_name", "hours": [ { "hour", "avg_speed_kmh", "samples" } ] } ] }`; `days` între 1 și 90
 - `GET /stats/segment-speeds?hour=17`
 - `GET /stats/top-segments`
 - `GET /stats/punctuality`
@@ -273,6 +275,7 @@ Făcut:
 - Backend-ul pornește fără Firebase (warning, rutele protejate → 503) și fără broker (se reconectează). Verificat cu `curl`.
 - `.env` încărcat cu python-dotenv; `.env.example` complet; CORS și erori JSON. Verificat: preflight `OPTIONS` din `localhost:4200` primește antetele CORS.
 - Review la `/ws/vehicles` (handshake + Web Mercator), testat cu flask-sock real și date reale: ecoul handshake-ului e corect; 203 vehicule într-un minut, pe toate cele 5 linii, toate în București. Rămâne de văzut vizual în browser (Chrome headless nu randează canvas-ul WebGL pe Mac).
+- `GET /stats/route-speeds` (dispecer) și `flask route-speeds` (aceleași date, fără token). Verificat pe istoricul real: 8,6–15,4 km/h pe linie și oră, identic cu un calcul independent în Python.
 - Sosiri: colectorul publică Trip Updates pe `stb/delays` (un mesaj per cursă), backend-ul ține în memorie ultimul mesaj per cursă (ignorat după 10 min fără actualizare), iar `GET /stops/{id}/arrivals` dă minutele până la următorul vehicul al fiecărei linii. Verificat pe stații reale (inclusiv stații cu două linii, 404 pentru stație necunoscută); predicțiile corespund unei viteze medii de ~11 km/h în linie dreaptă de la vehicul la stație.
 - Colectorul rulează cu date reale și completează `direction_id` din `etl/output/trips.csv`. Verificat: 58–63 de vehicule pe ciclu, toate cu sens; pozițiile ajung în `vehicle_positions` pe toate cele 5 linii, fără duplicate; reia singur după o cădere de rețea.
 
@@ -280,6 +283,7 @@ Decizii:
 - Segmentele se generează în ETL, din același shape ca harta: aceleași `stop_id` și aceeași geometrie în DB și pe hartă.
 - `segment_id` se atribuie în lot, nu la salvare: colectarea nu depinde de segmente, iar segmentele se pot regenera oricând.
 - CORS scris de mână (`after_request`), fără `flask-cors`: o singură origine, câteva linii.
+- Viteza pe linie se calculează la cerere din pozițiile brute (fără tabel nou): volumul e mic (5 linii) și e o statistică de rezervă până la harta pe segmente, care citește doar din `segment_speeds`.
 - `direction_id` îl completează colectorul (din `trips.csv`), nu backend-ul: câmpul din contract ajunge completat la toți consumatorii (DB, `/ws/vehicles`, frontend).
 - Portul backend-ului e configurabil (`PORT`, implicit 5000): pe macOS, 5000 e ocupat de AirPlay Receiver, deci local se folosește 5001 (și același port în `environment.ts`).
 
@@ -287,7 +291,7 @@ Ce lipsește, în ordinea priorității:
 7. Proiect Firebase comun, `GET /me` → `{ uid, email, role }` și două conturi de test (`calator`, `dispecer`, rolul setat în `users`). Deblochează rolurile din interfață și testarea `/favorites`, `/alerts`, `/demo` (acum netestabile fără token).
 8. `POST /favorites`: 400/404 pentru `route_id` / `stop_id` inexistent, nu 500 din cheia străină.
 10. `arrival_delays` și punctualitatea (vezi „De discutat”).
-11. Segmente, viteze, API de statistici (harta vitezelor, elementul distinctiv).
+11. Viteze pe segmente: job care atribuie `segment_id` și recalculează `segment_speeds`, apoi `/stats/segment-speeds` și `/stats/top-segments` (harta vitezelor, elementul distinctiv).
 
 De discutat:
 - Feed-ul TPBI nu trimite `delay` în Trip Updates, doar ora prezisă. Pentru `arrival_delays` (punctualitate), întârzierea s-ar calcula ca oră prezisă − oră din orarul static (`stop_times.txt`, exportat de ETL pentru liniile urmărite). Nu e o rezervă pentru sosiri (care rămân doar live), dar folosește orarul static: de decis înainte de punctualitate.
