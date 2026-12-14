@@ -123,7 +123,23 @@ Formatul mesajului de poziție (contract între colector, simulator și backend;
 }
 ```
 
-`direction_id` poate fi `null` (lipsește din feed-ul realtime, vezi „Surse de date”). Contractul nu se schimbă, dar consumatorii trebuie să trateze `null`.
+`direction_id` vine completat de colector din `trips.csv`; poate fi `null` doar pentru o cursă care nu e în GTFS static. Consumatorii trebuie să trateze `null`.
+
+Formatul mesajului `stb/delays` (unul per cursă, la fiecare interogare; contract colector → backend):
+
+```json
+{
+  "trip_id": "TRIP_LV_146_0_81",
+  "route_id": "146",
+  "direction_id": 0,
+  "start_date": "20261214",
+  "vehicle_id": "1411",
+  "timestamp": "2026-12-14T13:34:49Z",
+  "stops": [{ "stop_id": "6552", "stop_sequence": 19, "arrival_time": "2026-12-14T13:36:22Z", "delay_s": null }]
+}
+```
+
+`arrival_time` e ora prezisă (UTC); `delay_s` e `null` cât timp feed-ul TPBI nu trimite `delay`.
 
 Pentru poziții, QoS 0 este suficient: următoarea poziție vine oricum la următoarea interogare.
 
@@ -150,7 +166,7 @@ Pentru poziții, QoS 0 este suficient: următoarea poziție vine oricum la urmă
 
 Vizitator (fără autentificare):
 - `GET /routes`
-- `GET /stops/{stop_id}/arrivals` – liniile care opresc în stație și minutele până la următorul vehicul
+- `GET /stops/{stop_id}/arrivals` – liniile care opresc în stație și minutele până la următorul vehicul: `{ "stop_id", "arrivals": [ { "route_id", "short_name", "minutes", "live" } ] }`, întâi liniile live (crescător după minute), apoi cele cu `"minutes": null, "live": false` („fără date live”). Liniile stației vin din `segments`; stație necunoscută → 404.
 
 Călător:
 - `GET /favorites`, `POST /favorites`, `DELETE /favorites/{id}`
@@ -257,6 +273,7 @@ Făcut:
 - Backend-ul pornește fără Firebase (warning, rutele protejate → 503) și fără broker (se reconectează). Verificat cu `curl`.
 - `.env` încărcat cu python-dotenv; `.env.example` complet; CORS și erori JSON. Verificat: preflight `OPTIONS` din `localhost:4200` primește antetele CORS.
 - Review la `/ws/vehicles` (handshake + Web Mercator), testat cu flask-sock real și date reale: ecoul handshake-ului e corect; 203 vehicule într-un minut, pe toate cele 5 linii, toate în București. Rămâne de văzut vizual în browser (Chrome headless nu randează canvas-ul WebGL pe Mac).
+- Sosiri: colectorul publică Trip Updates pe `stb/delays` (un mesaj per cursă), backend-ul ține în memorie ultimul mesaj per cursă (ignorat după 10 min fără actualizare), iar `GET /stops/{id}/arrivals` dă minutele până la următorul vehicul al fiecărei linii. Verificat pe stații reale (inclusiv stații cu două linii, 404 pentru stație necunoscută); predicțiile corespund unei viteze medii de ~11 km/h în linie dreaptă de la vehicul la stație.
 - Colectorul rulează cu date reale și completează `direction_id` din `etl/output/trips.csv`. Verificat: 58–63 de vehicule pe ciclu, toate cu sens; pozițiile ajung în `vehicle_positions` pe toate cele 5 linii, fără duplicate; reia singur după o cădere de rețea.
 
 Decizii:
@@ -269,12 +286,15 @@ Decizii:
 Ce lipsește, în ordinea priorității:
 7. Proiect Firebase comun, `GET /me` → `{ uid, email, role }` și două conturi de test (`calator`, `dispecer`, rolul setat în `users`). Deblochează rolurile din interfață și testarea `/favorites`, `/alerts`, `/demo` (acum netestabile fără token).
 8. `POST /favorites`: 400/404 pentru `route_id` / `stop_id` inexistent, nu 500 din cheia străină.
-10. Trip Updates → `stb/delays`, upsert în `arrival_delays` și `/stops/{id}/arrivals` (deblochează popup-ul cu sosiri). Punctualitatea depinde de aceste date, nu de viteze.
+10. `arrival_delays` și punctualitatea (vezi „De discutat”).
 11. Segmente, viteze, API de statistici (harta vitezelor, elementul distinctiv).
+
+De discutat:
+- Feed-ul TPBI nu trimite `delay` în Trip Updates, doar ora prezisă. Pentru `arrival_delays` (punctualitate), întârzierea s-ar calcula ca oră prezisă − oră din orarul static (`stop_times.txt`, exportat de ETL pentru liniile urmărite). Nu e o rezervă pentru sosiri (care rămân doar live), dar folosește orarul static: de decis înainte de punctualitate.
 
 Legătura cu frontend-ul (contracte de respectat):
 - **Identificatori comuni:** `route_id`, `stop_id` și numele stațiilor sunt identice în PostgreSQL și în layerele din ArcGIS Online (aceeași arhivă GTFS, aceleași `TRACKED_ROUTES`). Popup-ul stației, favoritele și sosirile se leagă după ele. În layer-ul de stații, câmpul `routes` conține `short_name`-urile liniilor, separate prin „, ”.
-- **`/stops/{stop_id}/arrivals`** (format propus, de confirmat): `{ "stop_id": "...", "arrivals": [ { "route_id": "...", "short_name": "...", "minutes": 4, "live": true } ] }`; pentru o linie fără estimare live, `"minutes": null, "live": false` (afișat „fără date live”).
+- **`/stops/{stop_id}/arrivals`**: implementat în formatul propus (vezi „API REST”), gata pentru popup-ul stației.
 - **`GET /me`** trebuie să existe înainte de paginile Favorite și Dispecer.
 - **Planificatorul A → B (`GET /plan`), dacă îl păstrăm:**
   - porțiunile pe jos au coordonatele de capăt și o estimare calculată în backend (Haversine, ~5 km/h); ruta exactă o desenează frontend-ul cu `WalkingService`, doar pentru varianta aleasă, ca să nu consume credite ArcGIS;
