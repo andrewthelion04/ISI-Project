@@ -97,3 +97,40 @@ def top_segments(hour: int | None, limit: int) -> dict:
     rows = [r for r in _segment_rows(hour) if r[13] >= TOP_MIN_SAMPLES]
     rows.sort(key=lambda r: r[12])
     return {"hour": hour, "min_samples": TOP_MIN_SAMPLES, "segments": [_segment_dict(r, with_geometry=False) for r in rows[:limit]]}
+
+
+# On time = at most 1 min early and at most 3 min late, against the static timetable.
+ON_TIME_EARLY_S, ON_TIME_LATE_S = -60, 180
+
+_PUNCTUALITY_SQL = """
+    SELECT {group},
+           AVG(d.delay_s) AS avg_delay_s,
+           100.0 * AVG(CASE WHEN d.delay_s BETWEEN :early AND :late THEN 1 ELSE 0 END) AS on_time_pct,
+           COUNT(*) AS samples
+    FROM arrival_delays d JOIN routes r USING (route_id)
+    WHERE d.observed_at >= now() - make_interval(days => :days) {where}
+    GROUP BY {group}
+    ORDER BY {group}
+"""
+
+
+def _punctuality_values(avg_delay, on_time, samples) -> dict:
+    return {"avg_delay_s": round(float(avg_delay)), "on_time_pct": round(float(on_time), 1), "samples": samples}
+
+
+def route_punctuality(route_id: str, days: int) -> dict:
+    """Average delay and share of on-time arrivals per local hour, for one line."""
+    group = "EXTRACT(HOUR FROM d.observed_at AT TIME ZONE 'Europe/Bucharest')::int"
+    sql = text(_PUNCTUALITY_SQL.format(group=group, where="AND d.route_id = :route_id"))
+    rows = Session.execute(sql, {"days": days, "route_id": route_id, "early": ON_TIME_EARLY_S,
+                                 "late": ON_TIME_LATE_S}).all()
+    return {"route_id": route_id, "days": days, "on_time_window_s": [ON_TIME_EARLY_S, ON_TIME_LATE_S],
+            "hours": [{"hour": h, **_punctuality_values(*rest)} for h, *rest in rows]}
+
+
+def network_punctuality(days: int) -> dict:
+    """Average delay and share of on-time arrivals per line, over the last `days` days."""
+    sql = text(_PUNCTUALITY_SQL.format(group="d.route_id, r.short_name", where=""))
+    rows = Session.execute(sql, {"days": days, "early": ON_TIME_EARLY_S, "late": ON_TIME_LATE_S}).all()
+    return {"days": days, "on_time_window_s": [ON_TIME_EARLY_S, ON_TIME_LATE_S],
+            "routes": [{"route_id": rid, "short_name": name, **_punctuality_values(*rest)} for rid, name, *rest in rows]}

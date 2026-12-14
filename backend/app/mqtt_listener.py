@@ -9,7 +9,7 @@ from datetime import datetime
 import paho.mqtt.client as mqtt
 from sqlalchemy.dialects.postgresql import insert
 
-from . import arrivals, realtime
+from . import arrivals, punctuality, realtime
 from .db import Session
 from .models import VehiclePosition
 
@@ -46,7 +46,7 @@ def _on_message(client, userdata, message):
                 realtime.broadcast("vehicles", realtime.to_stream_feature(msg))
         elif topic == "stb/delays":
             realtime.state["trip_updates"][msg["trip_id"]] = msg
-            # arrival_delays is not filled yet: the TPBI feed has no delay field (see CLAUDE.md).
+            _counts["delays"] += punctuality.record(msg)
         elif topic == "stb/alerts":
             # TODO: store in alerts (source = tpbi) if new
             realtime.broadcast("alerts", msg)
@@ -86,7 +86,7 @@ def _log_summary() -> None:
     global _last_summary
     if time.monotonic() - _last_summary >= SUMMARY_EVERY_S:
         _last_summary = time.monotonic()
-        log.info("positions in the last %d s: %s", SUMMARY_EVERY_S, dict(_counts))
+        log.info("positions and delays stored in the last %d s: %s", SUMMARY_EVERY_S, dict(_counts))
         _counts.clear()
         arrivals.prune_stale()
         log.info("trip updates in memory: %d", len(realtime.state["trip_updates"]))

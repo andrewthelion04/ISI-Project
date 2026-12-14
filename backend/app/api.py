@@ -72,8 +72,16 @@ def delete_favorite(fav_id):
 @api.get("/routes/<route_id>/punctuality")
 @require_role("calator")
 def route_punctuality(route_id):
-    # TODO: average delay per hour from arrival_delays
-    return jsonify({"route_id": route_id, "hours": []})
+    if Session.get(Route, route_id) is None:
+        abort(404, "Linia nu există.")
+    return jsonify(stats.route_punctuality(route_id, _days_arg()))
+
+
+def _days_arg() -> int:
+    days = request.args.get("days", default=7, type=int)
+    if not 1 <= days <= 90:
+        abort(400, "days trebuie să fie între 1 și 90.")
+    return days
 
 
 # ---------- Dispatcher (dispecer) ----------
@@ -81,10 +89,7 @@ def route_punctuality(route_id):
 @api.get("/stats/route-speeds")
 @require_role("dispecer")
 def route_speeds():
-    days = request.args.get("days", default=7, type=int)
-    if not 1 <= days <= 90:
-        abort(400, "days trebuie să fie între 1 și 90.")
-    return jsonify(stats.route_speeds(days))
+    return jsonify(stats.route_speeds(_days_arg()))
 
 
 @api.get("/stats/segment-speeds")
@@ -110,8 +115,7 @@ def top_segments():
 @api.get("/stats/punctuality")
 @require_role("dispecer")
 def punctuality():
-    # TODO: network-wide punctuality from arrival_delays
-    return jsonify([])
+    return jsonify(stats.network_punctuality(_days_arg()))
 
 
 @api.post("/alerts")
