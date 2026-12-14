@@ -9,7 +9,7 @@ from datetime import datetime
 import paho.mqtt.client as mqtt
 from sqlalchemy.dialects.postgresql import insert
 
-from . import arrivals, punctuality, realtime
+from . import alerts, arrivals, punctuality, realtime
 from .db import Session
 from .models import VehiclePosition
 
@@ -48,8 +48,8 @@ def _on_message(client, userdata, message):
             realtime.state["trip_updates"][msg["trip_id"]] = msg
             _counts["delays"] += punctuality.record(msg)
         elif topic == "stb/alerts":
-            # TODO: store in alerts (source = tpbi) if new
-            realtime.broadcast("alerts", msg)
+            # Stored and pushed on /ws/alerts only the first time (the collector repeats it every poll).
+            _counts["alerts"] += alerts.store_tpbi(msg)
     except Exception:
         log.exception("failed to handle message on %s", topic)
     _log_summary()

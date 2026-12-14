@@ -2,7 +2,7 @@
 from flask import Blueprint, abort, g, jsonify, request
 from sqlalchemy import select
 
-from . import arrivals, realtime, stats
+from . import alerts, arrivals, realtime, stats
 from .auth import require_role
 from .db import Session
 from .models import Alert, Favorite, Route, Stop
@@ -121,14 +121,18 @@ def punctuality():
 @api.post("/alerts")
 @require_role("dispecer")
 def create_alert():
-    body = request.get_json(force=True)
-    alert = Alert(route_id=body.get("route_id"), created_by=g.user.uid, message=body["message"], source="dispecer")
+    body = request.get_json(silent=True) or {}
+    message = str(body.get("message") or "").strip()
+    route_id = body.get("route_id")
+    if not message:
+        abort(400, "Mesajul alertei lipsește.")
+    if route_id and Session.get(Route, str(route_id)) is None:
+        abort(404, "Linia nu există.")
+    alert = Alert(route_id=route_id or None, created_by=g.user.uid, message=message, source="dispecer")
     Session.add(alert)
     Session.commit()
-    payload = {"id": alert.id, "route_id": alert.route_id, "message": alert.message, "source": alert.source,
-               "created_at": alert.created_at.isoformat()}
-    realtime.broadcast("alerts", payload)
-    return jsonify(payload), 201
+    alerts.broadcast(alert)
+    return jsonify(alerts.payload(alert)), 201
 
 
 @api.post("/demo")
