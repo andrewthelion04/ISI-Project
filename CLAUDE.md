@@ -76,7 +76,11 @@ Principii de integrare (din curs):
 - citește `TRACKED_ROUTES` din mediu (copie intenționată a `tracked_routes()` din `collector/common.py`, ca ETL-ul să nu depindă de `paho-mqtt`; păstrați același format);
 - alege shape-ul cel mai frecvent pe (linie, sens);
 - scrie `etl/output/routes.geojson` și `stops.geojson` (properties simple, `routes` ca text);
-- `--publish` copiază fișierele în `frontend/public/data/`.
+- scrie `etl/output/segments.geojson` (stație → stație pe shape-ul ales, după cea mai frecventă secvență de stații a curselor de pe shape; `length_m` Haversine) și `trips.csv` (`trip_id, route_id, direction_id`, toate cursele liniilor urmărite);
+- segmentele cu o stație la peste 100 m de shape se sar, cu warning (tramvaiul 1, sensul 1: bucla de la capăt Romprim → Cimitirul Șerban Vodă nu e pe shape);
+- `--publish` copiază `routes.geojson` și `stops.geojson` în `frontend/public/data/`.
+
+Backend-ul încarcă `routes`, `stops` și `segments` din aceste fișiere cu `flask load-static` (upsert pentru linii și stații; segmentele se înlocuiesc).
 
 Fișierele generate sunt git-ignored.
 
@@ -111,8 +115,8 @@ Pentru poziții, QoS 0 este suficient: următoarea poziție vine oricum la urmă
 
 - `routes(route_id PK, short_name, route_type)` – liniile alese, din GTFS static.
 - `stops(stop_id PK, name, lat, lon)` – stațiile liniilor alese.
-- `segments(id PK, route_id FK, direction_id, sequence, from_stop_id FK→stops, to_stop_id FK→stops, length_m, geometry)` – porțiunea dintre două stații consecutive, pe fiecare sens, în ordinea parcurgerii. `geometry` este LineString GeoJSON (text), folosit pe harta vitezelor.
-- `vehicle_positions(id PK, vehicle_id, trip_id, route_id FK, direction_id, segment_id FK nullable, lat, lon, recorded_at)` – istoricul pozițiilor reale. `segment_id` se atribuie la salvare, pe baza cursei și a sensului.
+- `segments(id PK, route_id FK, direction_id, sequence, from_stop_id FK→stops, to_stop_id FK→stops, length_m, geometry)` – porțiunea dintre două stații consecutive, pe fiecare sens, în ordinea parcurgerii. `geometry` este LineString GeoJSON (text), folosit pe harta vitezelor. Se regenerează cu ETL + `flask load-static`; reîncărcarea golește `segment_speeds` și `vehicle_positions.segment_id` (derivate, se recalculează din istoric).
+- `vehicle_positions(id PK, vehicle_id, trip_id, route_id FK, direction_id, segment_id FK nullable, lat, lon, recorded_at)` – istoricul pozițiilor reale. Pozițiile se salvează fără `segment_id`; acesta se atribuie ulterior, în lot, din istoric, de job-ul care recalculează `segment_speeds`.
 - `segment_speeds(segment_id FK, hour, avg_speed_kmh, samples)`, PK `(segment_id, hour)` – agregat recalculat periodic de backend din `vehicle_positions`. Harta vitezelor citește **doar** de aici, niciodată din pozițiile brute.
 - `arrival_delays(id PK, trip_id, route_id FK, stop_id FK, service_date, delay_s, observed_at)`, UNIQUE `(trip_id, stop_id, service_date)` – se păstrează ultima estimare (upsert), ca aceeași întârziere să nu fie numărată de mai multe ori.
 - `users(uid PK, email, role)` – `uid` vine de la Firebase; `role` ∈ {`calator`, `dispecer`}. Vizitatorul nu are cont.
@@ -227,10 +231,16 @@ Făcut:
 
 Urmează: testul StreamLayer cu lanțul real (după deblocările lui Andu), popup stații cu sosiri, roluri reale, paginile Favorite și Dispecer.
 
-### Andu (date și backend) – de completat de Andu
+### Andu (date și backend)
 
-Ce știm că lipsește, în ordinea priorității. Primele patru pornesc istoricul; fiecare zi fără colector e istoric pierdut pentru harta vitezelor.
-1. **BLOCANT:** tabela `routes` e goală, iar cheia străină respinge salvarea în `vehicle_positions` → încărcarea `routes`, `stops` (și apoi `segments`) din GTFS, ca task separat, primul. Ideal din același ETL care produce GeoJSON-ul (`etl/gtfs_to_geojson.py`), ca harta și segmentele să folosească același shape și aceleași `stop_id`; de stabilit cine îl face.
+Făcut:
+- `routes`, `stops`, `segments` în PostgreSQL din ieșirea ETL-ului (`flask load-static`); verificat: 5 linii, 300 de stații, 300 de segmente, toate `stop_id` valide, suma segmentelor = 98–100% din shape pe fiecare sens, încărcare repetabilă.
+
+Decizii:
+- Segmentele se generează în ETL, din același shape ca harta: aceleași `stop_id` și aceeași geometrie în DB și pe hartă.
+- `segment_id` se atribuie în lot, nu la salvare: colectarea nu depinde de segmente, iar segmentele se pot regenera oricând.
+
+Ce lipsește, în ordinea priorității:
 2. **BLOCANT:** în `mqtt_listener.py` (`_on_message`) poziția se salvează înainte de trimiterea pe `/ws/vehicles`, iar o eroare la salvare oprește și trimiterea → salvarea separată de broadcast (`try/except` doar în jurul salvării), ca o problemă de bază de date să nu oprească harta live.
 3. **BLOCANT:** backend-ul nu pornește fără `FIREBASE_CREDENTIALS` (`init_firebase` dă `KeyError`) → să pornească cu warning; rutele protejate răspund atunci cu eroare, restul merge.
 4. Colectorul pornit continuu, pe o mașină care nu intră în sleep (prioritate mare).
@@ -241,9 +251,6 @@ Ce știm că lipsește, în ordinea priorității. Primele patru pornesc istoric
 9. Sensul vehiculului din `trips.txt` prin `trip_id`, ca task separat: îl folosesc salvarea pozițiilor, alerta „vehiculul e la 2 stații” și un eventual planificator.
 10. Trip Updates → `stb/delays`, upsert în `arrival_delays` și `/stops/{id}/arrivals` (deblochează popup-ul cu sosiri). Punctualitatea depinde de aceste date, nu de viteze.
 11. Segmente, viteze, API de statistici (harta vitezelor, elementul distinctiv).
-
-De discutat (necesită acordul ambilor):
-- Pozițiile brute se salvează **fără** `segment_id`, iar atribuirea pe segmente se face ulterior, în lot, din istoric. Colectarea poate începe imediat, fără să aștepte segmentele. Contrazice „`segment_id` se atribuie la salvare” din „Baza de date”; dacă o acceptăm, se actualizează acea secțiune.
 
 Legătura cu frontend-ul (contracte de respectat):
 - **Identificatori comuni:** `route_id`, `stop_id` și numele stațiilor sunt identice în PostgreSQL și în layerele din ArcGIS Online (aceeași arhivă GTFS, aceleași `TRACKED_ROUTES`). Popup-ul stației, favoritele și sosirile se leagă după ele. În layer-ul de stații, câmpul `routes` conține `short_name`-urile liniilor, separate prin „, ”.
