@@ -30,7 +30,7 @@ Nouă componente, datele circulă într-o singură direcție:
 ```
 Feed GTFS-RT TPBI --(HTTP GET, Protobuf, ~30 s)--> Colector Python --(MQTT publish)--> Broker RabbitMQ (plugin MQTT, Docker)
 Simulator (mod demo) --(MQTT publish, topic demo)-----------------------------------^
-Broker --(MQTT subscribe)--> Backend Flask --> PostgreSQL (istoric)
+Broker --(MQTT subscribe)--> Backend Flask --> PostgreSQL pe Supabase (istoric, bază comună)
 Backend Flask --(REST /api/v1 + WebSocket)--> Aplicația Angular (ArcGIS Maps SDK)
 Aplicația Angular --> ArcGIS Online (feature layers stații/trasee, Route, Service Area, Geocoding)
 Aplicația Angular --> Firebase Authentication (login)
@@ -44,6 +44,8 @@ Principii de integrare (din curs):
 
 **Firebase este folosit doar pentru autentificare.** Toate datele aplicației (inclusiv utilizatori cu roluri, favorite, alerte) sunt în PostgreSQL.
 
+**Baza de date e una singură, comună, pe Supabase.** Broker-ul, backend-ul și colectorul rulează pe laptopul fiecăruia, când poate; oricine le are pornite adaugă istoric în aceeași bază. Pot rula amândoi în același timp: pozițiile duble se ignoră (UNIQUE), întârzierile se actualizează pe același rând.
+
 ## Tehnologii
 
 - **Frontend:** Angular 21 (TypeScript, SPA), ArcGIS Maps SDK for JavaScript (`<arcgis-map>`, `@arcgis/core`), SDK Firebase pentru autentificare.
@@ -51,7 +53,7 @@ Principii de integrare (din curs):
 - **Colector și simulator:** Python, `requests`, `gtfs-realtime-bindings`, `paho-mqtt`.
 - **Broker:** RabbitMQ în Docker, cu pluginul MQTT activat.
 - **Backend:** Flask, `flask-sock` (WebSocket standard; **nu** Socket.IO, pe care StreamLayer nu îl înțelege), SQLAlchemy, `paho-mqtt`, `firebase-admin`, `python-dotenv` (încarcă `.env` în backend și colector).
-- **Bază de date:** PostgreSQL.
+- **Bază de date:** PostgreSQL 17, găzduit pe **Supabase** (plan gratuit, regiunea Frankfurt, proiect `lsbbgxqxnljlkrqudjvx`, organizația lui Andu). Supabase e folosit **doar** ca PostgreSQL: fără Supabase Auth, Storage sau API (autentificarea rămâne Firebase). Conexiune prin Session pooler (`DATABASE_URL` în `.env`). Planul gratuit are 500 MB; o oră de colectare ocupă ~1,5 MB (~300 de ore în total).
 - **ETL:** script Python (modulele standard `csv` și `json`) care extrage liniile alese din GTFS static și produce GeoJSON.
 
 ## Surse de date (TPBI)
@@ -88,19 +90,20 @@ Fișierele generate sunt git-ignored.
 
 ## Pornire locală
 
+Baza de date e pe Supabase și conține deja tot (linii, stații, segmente, istoric, conturi cu roluri). Pe laptop rulează doar RabbitMQ (Docker), backend-ul, colectorul și, pentru interfață, Angular.
+
 Pregătire, o singură dată:
-- `.env` în rădăcina proiectului, copiat din `.env.example`. Parolele RabbitMQ și Postgres le alegi tu; în `DATABASE_URL` pui aceeași parolă ca în `POSTGRES_PASSWORD`. `FIREBASE_CREDENTIALS` = calea către cheia ta de service account (vezi mai jos).
-- Arhiva GTFS descărcată în afara proiectului: `https://gtfs.tpbi.ro/regional/BUCHAREST-REGION.zip` → `~/gtfs-data/` (macOS) sau `%USERPROFILE%\gtfs-data\` (Windows).
+- `.env` în rădăcina proiectului, copiat din `.env.example`. `DATABASE_URL` e adresa Supabase din exemplu, cu parola primită de la Andu în locul `<PASSWORD>`. Parola RabbitMQ o alegi tu (e locală). `FIREBASE_CREDENTIALS` = calea către cheia ta Firebase (mai jos).
+- Arhiva GTFS descărcată în afara proiectului: `https://gtfs.tpbi.ro/regional/BUCHAREST-REGION.zip` → `~/gtfs-data/` (macOS) sau `%USERPROFILE%\gtfs-data\` (Windows). ETL-ul se rulează local la fiecare membru: colectorul are nevoie de `trips.csv`, backend-ul de `stop_times.csv`, harta de GeoJSON.
 - Cheia Firebase (service account): fiecare membru își generează cheia lui. Andu te adaugă în proiectul Firebase (`isiproject-b65f5`; Project settings → Users and permissions → Add member, rol Editor). Apoi: Project settings → Service accounts → Generate new private key. Fișierul îl ții în afara proiectului (ex. `~/secrets/stb-firebase.json` sau `C:\Users\<tu>\secrets\stb-firebase.json`). **Nu îl pune în repository** (`.gitignore` blochează `*firebase-adminsdk*.json`, dar nu te baza pe asta).
-- Parolele conturilor de test le primești de la Andu, pe privat.
+- Parola bazei Supabase și parolele conturilor de test le primești de la Andu, pe privat. Nu le pune în cod, în commit-uri sau în Docmost.
 
 macOS (Andu):
 
 ```bash
-docker compose up -d                                   # RabbitMQ + PostgreSQL, cu valorile din .env
+docker compose up -d rabbitmq                          # doar broker-ul; baza e pe Supabase
 set -a && source .env && set +a && python3 etl/gtfs_to_geojson.py ~/gtfs-data/BUCHAREST-REGION.zip --publish
 cd backend && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-STB_START_SERVICES=0 .venv/bin/flask --app run init-db && STB_START_SERVICES=0 .venv/bin/flask --app run load-static
 caffeinate -is .venv/bin/python run.py                 # backend (PORT=5001 în .env pe macOS)
 cd ../collector && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 caffeinate -is .venv/bin/python collector.py           # colectorul
@@ -110,11 +113,10 @@ caffeinate -is .venv/bin/python simulator.py           # simulatorul (doar pentr
 Windows (Petrișor), în PowerShell, din rădăcina proiectului; fiecare proces care rămâne pornit (backend, colector, simulator, Angular) în terminalul lui:
 
 ```powershell
-docker compose up -d
+docker compose up -d rabbitmq
 $env:TRACKED_ROUTES = "68,247,75,184,146"              # ETL-ul nu citește .env
 py etl\gtfs_to_geojson.py $env:USERPROFILE\gtfs-data\BUCHAREST-REGION.zip --publish
 cd backend; py -m venv .venv; .venv\Scripts\pip install -r requirements.txt
-$env:STB_START_SERVICES = "0"; .venv\Scripts\flask --app run init-db; .venv\Scripts\flask --app run load-static; Remove-Item Env:STB_START_SERVICES
 .venv\Scripts\python run.py                            # backend pe http://localhost:5000
 cd ..\collector; py -m venv .venv; .venv\Scripts\pip install -r requirements.txt
 .venv\Scripts\python collector.py                      # colectorul (alt terminal)
@@ -123,16 +125,16 @@ cd ..\collector; py -m venv .venv; .venv\Scripts\pip install -r requirements.txt
 
 Pe Windows portul 5000 e liber: lasă `PORT=5000` în `.env` și URL-urile implicite din `environment.ts`.
 
-Verificare rapidă: http://localhost:5000/api/v1/routes întoarce cele 5 linii, iar backend-ul scrie în log `MQTT connected` și, la 5 min, `positions and delays stored`.
+Verificare rapidă: http://localhost:5000/api/v1/routes (5001 pe macOS) întoarce cele 5 linii, iar backend-ul scrie în log `MQTT connected` și, la 5 min, `positions and delays stored`.
 
-Roluri și conturi: baza de date e locală, deci rolul de dispecer se setează în fiecare bază. Te loghezi o dată în aplicație cu contul de dispecer (îl creează cu rolul `calator`), apoi: `flask --app run set-role dispecer@stb-live.test dispecer` (din `backend/`, cu venv-ul activ sau `.venv\Scripts\flask`).
+Comenzi pe baza comună (din `backend/`; pe Windows `.venv\Scripts\flask`) – afectează datele amândurora:
+- `flask --app run set-role <email> dispecer` – rolul de dispecer, după primul login al contului (o singură dată, pentru amândoi).
+- `flask --app run load-static` – **doar** după ce se schimbă `TRACKED_ROUTES` sau arhiva GTFS, de un singur membru, anunțat: înlocuiește segmentele și golește `segment_speeds` (se recalculează singure).
+- `flask --app run init-db` – doar pentru o bază nouă (Supabase e deja creată).
 
-Istoric pentru teste: o bază nouă nu are istoric, deci harta vitezelor, topul și punctualitatea sunt goale la început. Variante: lași colectorul să ruleze câteva ore sau ceri de la Andu un dump al bazei lui (`docker compose exec postgres pg_dump -U stb stb > stb.sql`), pe care îl imporți într-o bază **goală**, în locul `init-db` + `load-static`: `Get-Content stb.sql | docker compose exec -T postgres psql -U stb -d stb`. Dump-ul conține și utilizatorii cu roluri.
+Spațiul ocupat (planul gratuit are 500 MB) se vede în panoul Supabase (Database → Usage) sau cu `select pg_size_pretty(pg_database_size('postgres'));`. Proiectele gratuite se pun pe pauză după o perioadă fără activitate; se repornesc din panoul Supabase (Andu).
 
-O bază creată înainte de 14 decembrie 2026 are nevoie, o singură dată, de constrângerea nouă (`init-db` nu modifică tabele existente):
-`docker compose exec postgres psql -U stb -d stb -c "DELETE FROM vehicle_positions a USING vehicle_positions b WHERE a.vehicle_id = b.vehicle_id AND a.recorded_at = b.recorded_at AND a.id > b.id; ALTER TABLE vehicle_positions ADD CONSTRAINT vehicle_positions_vehicle_id_recorded_at_key UNIQUE (vehicle_id, recorded_at);"`
-
-Istoricul se strânge doar cât rulează toate patru (broker, Postgres, backend, colector): mesajele de poziție au QoS 0 și nu se păstrează dacă backend-ul e oprit. `caffeinate -s` ține Mac-ul treaz doar la priză; pe baterie sau cu capacul închis intră în sleep, iar colectorul reia singur după trezire.
+Istoricul se strânge cât rulează broker-ul, backend-ul și colectorul **la oricare dintre noi**: mesajele de poziție au QoS 0, deci colectorul și backend-ul trebuie pornite pe același laptop. `caffeinate -s` ține Mac-ul treaz doar la priză; pe baterie sau cu capacul închis intră în sleep, iar colectorul reia singur după trezire.
 
 ## Mesagerie MQTT
 
@@ -309,7 +311,7 @@ Făcut:
 Testul StreamLayer cu lanțul real e făcut (Andu, 14 decembrie 2026): vehiculele apar și se mișcă pe hartă.
 
 Ce lipsește, în ordinea priorității (scris de Andu după terminarea backend-ului; Petrișor actualizează). Backend-ul e gata pentru toate punctele de mai jos. Formatele exacte sunt în „API REST” și „WebSocket”; toate apelurile protejate merg prin `HttpClient`, cu token-ul din interceptor.
-0. **Pornire locală** pe Windows, după „Pornire locală” (cheia ta Firebase, `.env`, conturile de test, rolul de dispecer setat în baza ta).
+0. **Pornire locală** pe Windows, după „Pornire locală”: `.env` cu adresa Supabase (parola de la Andu), cheia ta Firebase, ETL-ul. Baza e comună, deci ai deja istoricul, conturile de test și rolul de dispecer setat.
 1. **Rolul real în `AuthService`:** după login (și la `onAuthStateChanged`), `GET /me` → `role`. 401 → vizitator. Acum rolul e fix `calator`, deci paginile pe roluri nu se pot testa. Deblochează tot restul.
 2. **Popup-ul stației cu sosiri:** `GET /stops/{stop_id}/arrivals`. Pentru `live: true` afișezi `minutes` (0 = „sosește”); pentru `live: false` afișezi „fără date live”. Lista e deja sortată (live întâi, crescător). Stație necunoscută → 404.
 3. **Harta vitezelor (pagina Dispecer, elementul distinctiv):**
@@ -345,6 +347,7 @@ Făcut:
 - Punctualitate: ETL-ul exportă orarul liniilor urmărite; backend-ul scrie în `arrival_delays` întârzierea fiecărei stații atinse; `GET /routes/{id}/punctuality` (călător) și `GET /stats/punctuality` (dispecer). Verificat: toate cele 1410 actualizări ale feed-ului se potrivesc cu orarul (aceeași stație), întârzieri plauzibile (mediană +4,7 min), trei rânduri recalculate manual din orar dau aceleași valori, fără dubluri; endpoint-urile testate cu token real (200/401/403/404/400).
 - `GET /stats/route-speeds` (dispecer) și `flask route-speeds` (aceleași date, fără token). Verificat pe istoricul real: 8,6–15,4 km/h pe linie și oră, identic cu un calcul independent în Python.
 - Viteze pe segmente: job periodic (`speeds.py`, 30 min, plus `flask compute-speeds`) care atribuie `vehicle_positions.segment_id` și rescrie `segment_speeds`; `GET /stats/segment-speeds` și `/stats/top-segments`. Verificat pe istoricul real: 83% din poziții primesc un segment, vitezele sunt de 4–26 km/h, iar o mostră urmărită manual din pozițiile brute (Calea Dorobanților → Roma, tramvaiul 1) dă același timp, 138 s. Topul e gol până când segmentele au cel puțin 3 mostre (câteva ore de colectare).
+- Baza mutată pe Supabase (comună pentru amândoi), cu tot istoricul. Verificat: aceleași rânduri în toate tabelele (11 569 de poziții etc.) și constrângerea UNIQUE; backend-ul și colectorul scriu acolo (poziții, întârzieri, alerte); endpoint-urile răspund în 0,2–0,4 s; harta live primește pozițiile la fel ca înainte; contul de dispecer și-a păstrat rolul. Containerul Postgres local e oprit (datele vechi rămân în volumul Docker, ca backup).
 - Firebase configurat (proiect `isiproject-b65f5`, Email/Password). `GET /me`, `flask set-role`, validarea `POST /favorites` (400/404). Verificat cu token-uri Firebase reale (login prin REST, ca din Angular): 401 fără token sau cu token fals, utilizator nou = `calator`, 403 pentru călător pe `/stats/*`, 200 pentru dispecer, favorite adăugate, listate și șterse, iar favoritul altui utilizator → 404.
 
 Decizii:
@@ -354,6 +357,7 @@ Decizii:
 - Viteza pe linie se calculează la cerere din pozițiile brute (fără tabel nou): volumul e mic (5 linii) și e o statistică de rezervă până la harta pe segmente, care citește doar din `segment_speeds`.
 - `direction_id` îl completează colectorul (din `trips.csv`), nu backend-ul: câmpul din contract ajunge completat la toți consumatorii (DB, `/ws/vehicles`, frontend).
 - Punctualitatea folosește orarul static (decis de Andu, 14 decembrie 2026): feed-ul nu are `delay`, iar fără orar nu există întârziere de măsurat.
+- Baza de date pe Supabase (decis de Andu și Petrișor, 14 decembrie 2026): amândoi pot colecta oricând în același istoric, fără laptop pornit permanent și fără spațiu ocupat local. E tot PostgreSQL, doar găzduit; RabbitMQ rămâne local.
 - Portul backend-ului e configurabil (`PORT`, implicit 5000): pe macOS, 5000 e ocupat de AirPlay Receiver, deci local se folosește 5001 (și același port în `environment.ts`).
 
 Ce lipsește: nimic din lista inițială. Rămân doar punctele de decis împreună de mai jos.
@@ -364,7 +368,7 @@ Legătura cu frontend-ul (contracte de respectat):
 - **Mod demo în interfață:** nu există `GET` pentru starea curentă; comutatorul trimite `{ "enabled": … }` explicit și afișează `demo` din răspuns. La comutare, StreamLayer păstrează vehiculele vechi până la purge (5 min); interfața le poate șterge la comutare.
 - **De discutat – alerte la deschiderea aplicației:** `/ws/alerts` trimite doar alertele noi, deci banda de alerte pornește goală (acum există 8 alerte TPBI active pentru liniile noastre). Dacă vrem să le vedem la încărcare, e nevoie de un endpoint nou (de exemplu `GET /alerts`, alertele din ultimele N zile): de decis împreună, apoi îl face Andu.
 - **`GET /me`**: implementat și testat cu token real (vezi „API REST”); `AuthService` poate citi rolul de aici în loc de `calator` fix.
-- **Conturi de test** (Firebase): `calator@stb-live.test` și `dispecer@stb-live.test`; parolele le trimite Andu pe privat. Rolul `dispecer` se setează în fiecare bază locală (vezi „Pornire locală”).
+- **Conturi de test** (Firebase): `calator@stb-live.test` și `dispecer@stb-live.test` (rolul `dispecer` e deja setat în baza comună); parolele le trimite Andu pe privat.
 - **Planificatorul A → B (`GET /plan`), dacă îl păstrăm:**
   - porțiunile pe jos au coordonatele de capăt și o estimare calculată în backend (Haversine, ~5 km/h); ruta exactă o desenează frontend-ul cu `WalkingService`, doar pentru varianta aleasă, ca să nu consume credite ArcGIS;
   - porțiunile cu vehiculul includ geometria (LineString GeoJSON), `short_name` și `route_type`; `segment_ids` singure nu ajung, pentru că geometria segmentelor e accesibilă doar dispecerului;
