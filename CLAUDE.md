@@ -66,6 +66,8 @@ Principii de integrare (din curs):
   - `direction_id` **lipsește la toate vehiculele** din Vehicle Positions; sensul se deduce din `trips.txt` prin `trip_id`. `trip_id`, `route_id`, `vehicle.id` și `timestamp` sunt completate; `bearing` aproape mereu.
   - `route_id` diferă de numărul afișat al liniei (tramvaiul 1 are `route_id=68`).
   - `route_type` în datele TPBI: 0 = tramvai, 11 = troleibuz, 3 = autobuz (800 nu apare).
+  - `trip_id` din feed se găsește în `trips.txt` (55/55 vehicule ale liniilor urmărite, 14 decembrie 2026). Un vehicul raportează o poziție nouă la ~55 s (mediană); între timp, feed-ul repetă poziția veche.
+  - Trip Updates: `stop_time_update` are `stop_id`, `stop_sequence` și `arrival.time` (POSIX, absolut) la ~97% din stații; câmpul `delay` **lipsește complet**.
   - Stațiile de tramvai au `stop_id` diferit de cele de autobuz/troleibuz chiar în același loc (peroane separate): corespondențele se găsesc după distanță (~150 m), nu după `stop_id`.
 - Fișierele GTFS sunt mari: nu le încărca întregi în memorie fără motiv și nu le pune în repository.
 
@@ -83,6 +85,20 @@ Principii de integrare (din curs):
 Backend-ul încarcă `routes`, `stops` și `segments` din aceste fișiere cu `flask load-static` (upsert pentru linii și stații; segmentele se înlocuiesc).
 
 Fișierele generate sunt git-ignored.
+
+## Pornire locală (macOS)
+
+```bash
+docker compose up -d                                   # RabbitMQ + PostgreSQL, cu valorile din .env
+python3 etl/gtfs_to_geojson.py ~/gtfs-data/BUCHAREST-REGION.zip --publish
+cd backend && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+STB_START_SERVICES=0 .venv/bin/flask --app run init-db && STB_START_SERVICES=0 .venv/bin/flask --app run load-static
+caffeinate -is .venv/bin/python run.py                 # backend (PORT=5001 în .env pe macOS)
+cd ../collector && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+caffeinate -is .venv/bin/python collector.py           # colectorul
+```
+
+Istoricul se strânge doar cât rulează toate patru (broker, Postgres, backend, colector): mesajele de poziție au QoS 0 și nu se păstrează dacă backend-ul e oprit. `caffeinate -s` ține Mac-ul treaz doar la priză; pe baterie sau cu capacul închis intră în sleep, iar colectorul reia singur după trezire.
 
 ## Mesagerie MQTT
 
@@ -240,19 +256,19 @@ Făcut:
 - Broadcast-ul pe `/ws/vehicles` nu mai depinde de salvare; pozițiile repetate de feed (același vehicul, același timestamp) nu se mai salvează; sumar în log la 5 min. Verificat: un mesaj cu `route_id` inexistent ajunge pe WebSocket, iar eroarea de cheie străină apare doar în log.
 - Backend-ul pornește fără Firebase (warning, rutele protejate → 503) și fără broker (se reconectează). Verificat cu `curl`.
 - `.env` încărcat cu python-dotenv; `.env.example` complet; CORS și erori JSON. Verificat: preflight `OPTIONS` din `localhost:4200` primește antetele CORS.
+- Colectorul rulează cu date reale și completează `direction_id` din `etl/output/trips.csv`. Verificat: 58–63 de vehicule pe ciclu, toate cu sens; pozițiile ajung în `vehicle_positions` pe toate cele 5 linii, fără duplicate; reia singur după o cădere de rețea.
 
 Decizii:
 - Segmentele se generează în ETL, din același shape ca harta: aceleași `stop_id` și aceeași geometrie în DB și pe hartă.
 - `segment_id` se atribuie în lot, nu la salvare: colectarea nu depinde de segmente, iar segmentele se pot regenera oricând.
 - CORS scris de mână (`after_request`), fără `flask-cors`: o singură origine, câteva linii.
+- `direction_id` îl completează colectorul (din `trips.csv`), nu backend-ul: câmpul din contract ajunge completat la toți consumatorii (DB, `/ws/vehicles`, frontend).
 - Portul backend-ului e configurabil (`PORT`, implicit 5000): pe macOS, 5000 e ocupat de AirPlay Receiver, deci local se folosește 5001 (și același port în `environment.ts`).
 
 Ce lipsește, în ordinea priorității:
-4. Colectorul pornit continuu, pe o mașină care nu intră în sleep (prioritate mare).
 6. Review la fix-ul `/ws/vehicles` (handshake + Web Mercator) și un test cu flask-sock real.
 7. Proiect Firebase comun, `GET /me` → `{ uid, email, role }` și două conturi de test (`calator`, `dispecer`, rolul setat în `users`). Deblochează rolurile din interfață și testarea `/favorites`, `/alerts`, `/demo` (acum netestabile fără token).
 8. `POST /favorites`: 400/404 pentru `route_id` / `stop_id` inexistent, nu 500 din cheia străină.
-9. Sensul vehiculului din `trips.txt` prin `trip_id`, ca task separat: îl folosesc salvarea pozițiilor, alerta „vehiculul e la 2 stații” și un eventual planificator.
 10. Trip Updates → `stb/delays`, upsert în `arrival_delays` și `/stops/{id}/arrivals` (deblochează popup-ul cu sosiri). Punctualitatea depinde de aceste date, nu de viteze.
 11. Segmente, viteze, API de statistici (harta vitezelor, elementul distinctiv).
 
