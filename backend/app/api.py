@@ -2,7 +2,7 @@
 from flask import Blueprint, abort, g, jsonify, request
 from sqlalchemy import select
 
-from . import arrivals, realtime
+from . import arrivals, realtime, stats
 from .auth import require_role
 from .db import Session
 from .models import Alert, Favorite, Route, Stop
@@ -65,6 +65,15 @@ def route_punctuality(route_id):
 
 
 # ---------- Dispatcher (dispecer) ----------
+
+@api.get("/stats/route-speeds")
+@require_role("dispecer")
+def route_speeds():
+    days = request.args.get("days", default=7, type=int)
+    if not 1 <= days <= 90:
+        abort(400, "days trebuie să fie între 1 și 90.")
+    return jsonify(stats.route_speeds(days))
+
 
 @api.get("/stats/segment-speeds")
 @require_role("dispecer")

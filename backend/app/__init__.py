@@ -1,6 +1,8 @@
 import logging
 import os
 
+import click
+
 from flask import Flask, jsonify, request
 from werkzeug.exceptions import HTTPException
 
@@ -44,6 +46,15 @@ def create_app() -> Flask:
         from . import models  # noqa: F401
         Base.metadata.create_all(engine)
         print("Tables created.")
+
+    @app.cli.command("route-speeds")
+    @click.option("--days", default=7, show_default=True)
+    def route_speeds_cmd(days):
+        """Print the average speed per line and hour (same data as GET /stats/route-speeds)."""
+        from .stats import route_speeds
+        for r in route_speeds(days)["routes"]:
+            hours = ", ".join(f"{h['hour']:02d}h {h['avg_speed_kmh']} km/h ({h['samples']})" for h in r["hours"])
+            print(f"{r['short_name']:>4}: {hours}")
 
     @app.cli.command("load-static")
     def load_static():
