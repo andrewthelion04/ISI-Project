@@ -78,7 +78,7 @@ Principii de integrare (din curs):
 - citește `TRACKED_ROUTES` din mediu (copie intenționată a `tracked_routes()` din `collector/common.py`, ca ETL-ul să nu depindă de `paho-mqtt`; păstrați același format);
 - alege shape-ul cel mai frecvent pe (linie, sens);
 - scrie `etl/output/routes.geojson` și `stops.geojson` (properties simple, `routes` ca text);
-- scrie `etl/output/segments.geojson` (stație → stație pe shape-ul ales, după cea mai frecventă secvență de stații a curselor de pe shape; `length_m` Haversine) și `trips.csv` (`trip_id, route_id, direction_id`, toate cursele liniilor urmărite);
+- scrie `etl/output/segments.geojson` (stație → stație pe shape-ul ales, după cea mai frecventă secvență de stații a curselor de pe shape; `length_m` Haversine) și `trips.csv` (`trip_id, route_id, direction_id`, toate cursele liniilor urmărite) și `stop_times.csv` (orarul static al acelor curse, doar pentru punctualitate);
 - segmentele cu o stație la peste 100 m de shape se sar, cu warning (tramvaiul 1, sensul 1: bucla de la capăt Romprim → Cimitirul Șerban Vodă nu e pe shape);
 - `--publish` copiază `routes.geojson` și `stops.geojson` în `frontend/public/data/`.
 
@@ -155,7 +155,7 @@ Pentru poziții, QoS 0 este suficient: următoarea poziție vine oricum la urmă
 - `segments(id PK, route_id FK, direction_id, sequence, from_stop_id FK→stops, to_stop_id FK→stops, length_m, geometry)` – porțiunea dintre două stații consecutive, pe fiecare sens, în ordinea parcurgerii. `geometry` este LineString GeoJSON (text), folosit pe harta vitezelor. Se regenerează cu ETL + `flask load-static`; reîncărcarea golește `segment_speeds` și `vehicle_positions.segment_id` (derivate, se recalculează din istoric).
 - `vehicle_positions(id PK, vehicle_id, trip_id, route_id FK, direction_id, segment_id FK nullable, lat, lon, recorded_at)`, UNIQUE `(vehicle_id, recorded_at)` – istoricul pozițiilor reale; o poziție repetată de feed se ignoră (`ON CONFLICT DO NOTHING`). Pozițiile se salvează fără `segment_id`; acesta se atribuie ulterior, în lot, din istoric, de job-ul care recalculează `segment_speeds`.
 - `segment_speeds(segment_id FK, hour, avg_speed_kmh, samples)`, PK `(segment_id, hour)` – agregat recalculat periodic de backend din `vehicle_positions` (ultimele 7 zile, la 30 min și la pornire; manual cu `flask compute-speeds`). `hour` e ora locală a trecerii prin stația de început. Harta vitezelor citește **doar** de aici, niciodată din pozițiile brute.
-- `arrival_delays(id PK, trip_id, route_id FK, stop_id FK, service_date, delay_s, observed_at)`, UNIQUE `(trip_id, stop_id, service_date)` – se păstrează ultima estimare (upsert), ca aceeași întârziere să nu fie numărată de mai multe ori.
+- `arrival_delays(id PK, trip_id, route_id FK, stop_id FK, service_date, delay_s, observed_at)`, UNIQUE `(trip_id, stop_id, service_date)` – se păstrează ultima estimare (upsert), ca aceeași întârziere să nu fie numărată de mai multe ori. Se scriu doar stațiile atinse (sau la sub 1 min); `observed_at` = ora (prezisă) a sosirii în stație, `delay_s` = sosire prezisă − oră din orar.
 - `users(uid PK, email, role)` – `uid` vine de la Firebase; `role` ∈ {`calator`, `dispecer`}. Vizitatorul nu are cont.
 - `favorites(id PK, uid FK, route_id FK nullable, stop_id FK nullable)` – CHECK: cel puțin unul dintre `route_id` și `stop_id` este completat.
 - `alerts(id PK, route_id FK nullable, created_by FK→users nullable, message, source, created_at)` – `source` ∈ {`dispecer`, `tpbi`}.
@@ -169,6 +169,7 @@ Pentru poziții, QoS 0 este suficient: următoarea poziție vine oricum la urmă
   - Trecerea e momentul sosirii în stație, deci un segment include oprirea în stația lui de început. Suma segmentelor dă timpul cursei.
   - Media pe oră = lungimea totală / timpul total; vitezele peste 80 km/h se ignoră.
 - **Timpii de sosire:** din ultimele Trip Updates, ținute în memorie de backend. Dacă pentru o linie nu există estimare live, răspunsul marchează linia „fără date live”. Nu există rezervă pe orarul static.
+- **Punctualitate:** feed-ul TPBI nu trimite `delay`, deci întârzierea = sosirea prezisă − ora din orarul static (`etl/output/stop_times.csv`, potrivire după `trip_id` + `stop_sequence`; ziua de serviciu din `start_date`). Orarul static se folosește **doar** aici, pentru statistici. „La timp” = între −60 s și +180 s față de orar. Întârzierile peste o oră în valoare absolută se ignoră (potrivire greșită).
 - **Timpuri:** GTFS-RT folosește timestamp-uri POSIX (UTC). Afișarea se face în ora locală `Europe/Bucharest`.
 
 ## API REST (Flask, prefix `/api/v1`, JSON)
@@ -180,13 +181,13 @@ Vizitator (fără autentificare):
 Călător:
 - `GET /me` → `{ "uid", "email", "role" }`; la primul apel utilizatorul e creat în `users` cu rolul `calator`. Rolul `dispecer` se dă cu `flask set-role <email> dispecer` (după primul login). Pentru vizitator (fără token) răspunde 401.
 - `GET /favorites`, `POST /favorites` (`{ "route_id" }` și/sau `{ "stop_id" }`; 400 dacă lipsesc amândouă, 404 dacă nu există), `DELETE /favorites/{id}`
-- `GET /routes/{route_id}/punctuality` – întârzierea medie pe intervale orare
+- `GET /routes/{route_id}/punctuality?days=7` – întârzierea medie pe intervale orare: `{ "route_id", "days", "on_time_window_s": [-60, 180], "hours": [ { "hour", "avg_delay_s", "on_time_pct", "samples" } ] }`; linie necunoscută → 404
 
 Dispecer:
 - `GET /stats/route-speeds?days=7` – viteza medie pe linie, pe ore locale: `{ "days", "routes": [ { "route_id", "short_name", "hours": [ { "hour", "avg_speed_kmh", "samples" } ] } ] }`; `days` între 1 și 90
 - `GET /stats/segment-speeds?hour=17` – `{ "hour", "segments": [ { "segment_id", "route_id", "short_name", "route_type", "direction_id", "sequence", "from_stop": { "stop_id", "name" }, "to_stop": {…}, "length_m", "avg_speed_kmh", "samples", "geometry" } ] }`; `geometry` e LineString GeoJSON în WGS84; `hour` obligatoriu (0–23)
 - `GET /stats/top-segments?hour=&limit=10` – cele mai lente segmente (toate orele sau o oră), cu cel puțin 3 mostre: `{ "hour", "min_samples", "segments": [ …, fără `geometry` ] }`
-- `GET /stats/punctuality`
+- `GET /stats/punctuality?days=7` – pe linie: `{ "days", "on_time_window_s", "routes": [ { "route_id", "short_name", "avg_delay_s", "on_time_pct", "samples" } ] }`
 - `POST /alerts` – salvează alerta (`source = dispecer`) și o trimite pe `/ws/alerts`
 - `POST /demo` – comută sursa pozițiilor trimise pe hartă (reală ↔ simulată)
 
@@ -286,6 +287,7 @@ Făcut:
 - Colectorul rulează cu date reale și completează `direction_id` din `etl/output/trips.csv`. Verificat: 58–63 de vehicule pe ciclu, toate cu sens; pozițiile ajung în `vehicle_positions` pe toate cele 5 linii, fără duplicate; reia singur după o cădere de rețea.
 - Review la `/ws/vehicles` (handshake + Web Mercator), testat cu flask-sock real și date reale: ecoul handshake-ului e corect; 203 vehicule într-un minut, pe toate cele 5 linii, toate în București. Confirmat vizual în browser: vehiculele apar și se mișcă pe hartă.
 - Sosiri: colectorul publică Trip Updates pe `stb/delays` (un mesaj per cursă), backend-ul ține în memorie ultimul mesaj per cursă (ignorat după 10 min fără actualizare), iar `GET /stops/{id}/arrivals` dă minutele până la următorul vehicul al fiecărei linii. Verificat pe stații reale (inclusiv stații cu două linii, 404 pentru stație necunoscută); predicțiile corespund unei viteze medii de ~11 km/h în linie dreaptă de la vehicul la stație.
+- Punctualitate: ETL-ul exportă orarul liniilor urmărite; backend-ul scrie în `arrival_delays` întârzierea fiecărei stații atinse; `GET /routes/{id}/punctuality` (călător) și `GET /stats/punctuality` (dispecer). Verificat: toate cele 1410 actualizări ale feed-ului se potrivesc cu orarul (aceeași stație), întârzieri plauzibile (mediană +4,7 min), trei rânduri recalculate manual din orar dau aceleași valori, fără dubluri; endpoint-urile testate cu token real (200/401/403/404/400).
 - `GET /stats/route-speeds` (dispecer) și `flask route-speeds` (aceleași date, fără token). Verificat pe istoricul real: 8,6–15,4 km/h pe linie și oră, identic cu un calcul independent în Python.
 - Viteze pe segmente: job periodic (`speeds.py`, 30 min, plus `flask compute-speeds`) care atribuie `vehicle_positions.segment_id` și rescrie `segment_speeds`; `GET /stats/segment-speeds` și `/stats/top-segments`. Verificat pe istoricul real: 83% din poziții primesc un segment, vitezele sunt de 4–26 km/h, iar o mostră urmărită manual din pozițiile brute (Calea Dorobanților → Roma, tramvaiul 1) dă același timp, 138 s. Topul e gol până când segmentele au cel puțin 3 mostre (câteva ore de colectare).
 - Firebase configurat (proiect `isiproject-b65f5`, Email/Password). `GET /me`, `flask set-role`, validarea `POST /favorites` (400/404). Verificat cu token-uri Firebase reale (login prin REST, ca din Angular): 401 fără token sau cu token fals, utilizator nou = `calator`, 403 pentru călător pe `/stats/*`, 200 pentru dispecer, favorite adăugate, listate și șterse, iar favoritul altui utilizator → 404.
@@ -296,14 +298,11 @@ Decizii:
 - CORS scris de mână (`after_request`), fără `flask-cors`: o singură origine, câteva linii.
 - Viteza pe linie se calculează la cerere din pozițiile brute (fără tabel nou): volumul e mic (5 linii) și e o statistică de rezervă până la harta pe segmente, care citește doar din `segment_speeds`.
 - `direction_id` îl completează colectorul (din `trips.csv`), nu backend-ul: câmpul din contract ajunge completat la toți consumatorii (DB, `/ws/vehicles`, frontend).
+- Punctualitatea folosește orarul static (decis de Andu, 14 decembrie 2026): feed-ul nu are `delay`, iar fără orar nu există întârziere de măsurat.
 - Portul backend-ului e configurabil (`PORT`, implicit 5000): pe macOS, 5000 e ocupat de AirPlay Receiver, deci local se folosește 5001 (și același port în `environment.ts`).
 
 Ce lipsește, în ordinea priorității:
-1. `arrival_delays` și punctualitatea (vezi „De discutat”).
-2. Service Alerts → `stb/alerts` → `alerts` (`source = tpbi`), modul demo și simulatorul (prioritate mică).
-
-De discutat:
-- Feed-ul TPBI nu trimite `delay` în Trip Updates, doar ora prezisă. Pentru `arrival_delays` (punctualitate), întârzierea s-ar calcula ca oră prezisă − oră din orarul static (`stop_times.txt`, exportat de ETL pentru liniile urmărite). Nu e o rezervă pentru sosiri (care rămân doar live), dar folosește orarul static: de decis înainte de punctualitate.
+1. Service Alerts → `stb/alerts` → `alerts` (`source = tpbi`), modul demo și simulatorul (prioritate mică).
 
 Legătura cu frontend-ul (contracte de respectat):
 - **Identificatori comuni:** `route_id`, `stop_id` și numele stațiilor sunt identice în PostgreSQL și în layerele din ArcGIS Online (aceeași arhivă GTFS, aceleași `TRACKED_ROUTES`). Popup-ul stației, favoritele și sosirile se leagă după ele. În layer-ul de stații, câmpul `routes` conține `short_name`-urile liniilor, separate prin „, ”.
