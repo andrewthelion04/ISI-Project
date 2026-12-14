@@ -69,6 +69,13 @@ def create_app() -> Flask:
         Session.commit()
         print(f"{email}: {role}")
 
+    @app.cli.command("compute-speeds")
+    @click.option("--days", default=7, show_default=True)
+    def compute_speeds(days):
+        """Recompute segment_speeds and vehicle_positions.segment_id from the history (also runs periodically)."""
+        from .speeds import compute
+        print(compute(days))
+
     @app.cli.command("load-static")
     def load_static():
         """Load routes, stops and segments from etl/output (run the ETL first)."""
@@ -82,6 +89,7 @@ def create_app() -> Flask:
 
         init_firebase()
         mqtt_listener.start()
-        # TODO: periodic job that recomputes segment_speeds from vehicle_positions
+        from .speeds import start_periodic
+        start_periodic()
 
     return app
