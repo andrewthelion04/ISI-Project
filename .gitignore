@@ -1,5 +1,6 @@
 # Secrets (template: .env.example)
 .env
+*firebase-adminsdk*.json
 
 # ETL output is generated from the GTFS archive (keep the folder via .gitkeep)
 etl/output/*
