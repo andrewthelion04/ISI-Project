@@ -310,70 +310,48 @@ Făcut:
 
 Testul StreamLayer cu lanțul real e făcut (Andu, 14 decembrie 2026): vehiculele apar și se mișcă pe hartă.
 
-Ce lipsește, în ordinea priorității (scris de Andu după terminarea backend-ului; Petrișor actualizează). Backend-ul e gata pentru toate punctele de mai jos. Formatele exacte sunt în „API REST” și „WebSocket”; toate apelurile protejate merg prin `HttpClient`, cu token-ul din interceptor.
-0. **Pornire locală** pe Windows, după „Pornire locală”: `.env` cu adresa Supabase (parola de la Andu), cheia ta Firebase, ETL-ul. Baza e comună, deci ai deja istoricul, conturile de test și rolul de dispecer setat.
-1. **Rolul real în `AuthService`:** după login (și la `onAuthStateChanged`), `GET /me` → `role`. 401 → vizitator. Acum rolul e fix `calator`, deci paginile pe roluri nu se pot testa. Deblochează tot restul.
-2. **Popup-ul stației cu sosiri:** `GET /stops/{stop_id}/arrivals`. Pentru `live: true` afișezi `minutes` (0 = „sosește”); pentru `live: false` afișezi „fără date live”. Lista e deja sortată (live întâi, crescător). Stație necunoscută → 404.
-3. **Harta vitezelor (pagina Dispecer, elementul distinctiv):**
-   - `GET /stats/segment-speeds?hour=H` (H = 0–23, ora locală), slider pe oră;
-   - fiecare segment are `geometry` = LineString GeoJSON în **WGS84** (`spatialReference` 4326 pe Polyline; SDK-ul îl reproiectează singur în `GraphicsLayer`) și `avg_speed_kmh`, colorat roșu → verde (de exemplu ≤ 8 roșu, 8–15 galben, ≥ 15 verde);
-   - un segment fără date la ora aleasă lipsește din răspuns.
-4. **Topul segmentelor problematice:** `GET /stats/top-segments?hour=&limit=10`. Cele mai lente segmente, cu cel puțin 3 mostre, cu `from_stop.name → to_stop.name`, linia și viteza. Fără `geometry`: segmentul se evidențiază pe hartă după `segment_id` din răspunsul de la `segment-speeds`. Opțional, ca grafic simplu: viteza medie pe linie și oră, din `GET /stats/route-speeds?days=7`.
-5. **Pagina Favorite (călător):**
-   - `GET/POST/DELETE /favorites`, cu `POST` `{ "route_id" }` sau `{ "stop_id" }`; mesajul din răspunsurile 400/404 e în română și se poate afișa direct;
-   - punctualitatea liniilor favorite pe ore: `GET /routes/{route_id}/punctuality?days=7` (`avg_delay_s`, `on_time_pct`, `samples`);
-   - alerta „vehiculul e la 2 stații de tine” se calculează în frontend. Pozițiile de pe `/ws/vehicles` au acum `direction_id` completat: adaugă câmpul `direction_id` în `fields` ale StreamLayer. Ordinea stațiilor pe sens e în `segments` (din `etl/output/segments.geojson`, `sequence`).
-6. **Restul paginii Dispecer:**
-   - statistici de punctualitate: `GET /stats/punctuality?days=7`, pe linie;
-   - formular de alerte: `POST /alerts` `{ "message", "route_id"? }`;
-   - comutator demo: `POST /demo` `{ "enabled": true|false }`, răspuns `{ "demo" }`. Starea nu se poate citi altfel, deci comutatorul trimite mereu valoarea explicit. La comutare, golește vehiculele vechi din StreamLayer (altfel stau până la purge, 5 min).
-7. **Banda de alerte:** WebSocket simplu (nu StreamLayer) pe `${wsUrl}/alerts`; fiecare mesaj e `{ id, route_id, message, source, created_at }`. Vin doar alertele noi (vezi „De discutat”, mai jos).
-8. **Zone slab deservite** (Service Area), partea ta.
+Mai departe (scris de Andu după terminarea backend-ului; Petrișor actualizează). Backend-ul e gata pentru tot ce urmează: formatele exacte sunt în „API REST” și „WebSocket”, iar apelurile protejate merg prin `HttpClient`, cu token-ul din interceptor.
 
-Erori de la backend: corp JSON `{ error, status, message }`. 401 = fără login sau token expirat; 403 = rol insuficient; 503 = backend-ul nu are configurată cheia Firebase.
+Întâi pornirea pe Windows, după „Pornire locală”: `.env` cu adresa Supabase, cheia ta Firebase și ETL-ul. Parola bazei și pe cele ale conturilor de test le primești de la Andu. Baza e comună, deci ai deja istoricul și contul de dispecer.
+
+Apoi rolul real în `AuthService`: după login (și la `onAuthStateChanged`), `GET /me` dă `role`, iar 401 înseamnă vizitator. Acum rolul e fix `calator`, deci paginile pe roluri nu se pot testa până nu e gata asta. Tot ca pas mic, popup-ul stației poate afișa sosirile din `/stops/{stop_id}/arrivals`: `minutes` (0 = „sosește”) când `live` e true, „fără date live” altfel; lista vine deja sortată.
+
+Partea cea mai importantă e pagina Dispecer, cu harta vitezelor (elementul distinctiv). Ea cere `/stats/segment-speeds?hour=H`, cu un slider pe oră. Fiecare segment are `geometry` în WGS84 (Polyline cu `spatialReference` 4326 într-un `GraphicsLayer`, reproiectat de SDK) și `avg_speed_kmh`, colorat roșu → verde (de exemplu ≤ 8, 8–15, ≥ 15 km/h). Lângă hartă stă topul segmentelor lente (`/stats/top-segments`), legat de hartă prin `segment_id`; opțional, un grafic cu viteza pe linie și oră din `/stats/route-speeds`. Restul paginii e simplu: punctualitatea pe linii (`/stats/punctuality`), formularul de alerte (`POST /alerts`) și comutatorul demo (`POST /demo`). Comutatorul trimite mereu `enabled` explicit, pentru că starea nu se poate citi, și golește vehiculele din StreamLayer la comutare.
+
+Pentru călător rămân favoritele (`/favorites`, cu punctualitatea pe ore a liniilor favorite din `/routes/{route_id}/punctuality`) și alerta „vehiculul e la 2 stații de tine”, calculată în frontend. Pentru ea, adaugă `direction_id` în `fields` ale StreamLayer (vine acum completat); ordinea stațiilor pe sens e în `etl/output/segments.geojson` (`sequence`). La final, banda de alerte (WebSocket simplu, nu StreamLayer, pe `${wsUrl}/alerts`) și zonele slab deservite.
+
+Erorile backend-ului au corp `{ error, status, message }`: 401 = fără login sau token expirat, 403 = rol insuficient, 503 = backend fără cheie Firebase. Mesajele 400/404 sunt în română și se pot afișa direct.
 
 ### Andu (date și backend)
 
-Făcut:
-- `routes`, `stops`, `segments` în PostgreSQL din ieșirea ETL-ului (`flask load-static`); verificat: 5 linii, 300 de stații, 300 de segmente, toate `stop_id` valide, suma segmentelor = 98–100% din shape pe fiecare sens, încărcare repetabilă.
-- Broadcast-ul pe `/ws/vehicles` nu mai depinde de salvare; pozițiile repetate de feed (același vehicul, același timestamp) nu se mai salvează (UNIQUE în DB, verificat și după repornirea backend-ului); sumar în log la 5 min. Verificat: un mesaj cu `route_id` inexistent ajunge pe WebSocket, iar eroarea de cheie străină apare doar în log.
-- Backend-ul pornește fără Firebase (warning, rutele protejate → 503) și fără broker (se reconectează). Verificat cu `curl`.
-- `.env` încărcat cu python-dotenv; `.env.example` complet; CORS și erori JSON. Verificat: preflight `OPTIONS` din `localhost:4200` primește antetele CORS.
-- Colectorul rulează cu date reale și completează `direction_id` din `etl/output/trips.csv`. Verificat: 58–63 de vehicule pe ciclu, toate cu sens; pozițiile ajung în `vehicle_positions` pe toate cele 5 linii, fără duplicate; reia singur după o cădere de rețea.
-- Review la `/ws/vehicles` (handshake + Web Mercator), testat cu flask-sock real și date reale: ecoul handshake-ului e corect; 203 vehicule într-un minut, pe toate cele 5 linii, toate în București. Confirmat vizual în browser: vehiculele apar și se mișcă pe hartă.
-- Sosiri: colectorul publică Trip Updates pe `stb/delays` (un mesaj per cursă), backend-ul ține în memorie ultimul mesaj per cursă (ignorat după 10 min fără actualizare), iar `GET /stops/{id}/arrivals` dă minutele până la următorul vehicul al fiecărei linii. Verificat pe stații reale (inclusiv stații cu două linii, 404 pentru stație necunoscută); predicțiile corespund unei viteze medii de ~11 km/h în linie dreaptă de la vehicul la stație.
-- Mod demo: simulatorul mișcă vehiculele pe traseele reale cu viteze realiste; `POST /demo` (dispecer) comută sursa de pe `/ws/vehicles`. Verificat cu token real și client WebSocket: demo oprit → doar vehicule reale; demo pornit → doar cele 30 simulate (11–21 km/h); oprit din nou → reale; 403 pentru călător; nicio poziție demo în DB.
-- Alerte: colectorul publică alertele TPBI ale liniilor urmărite pe `stb/alerts`; backend-ul le salvează în `alerts` (`source = tpbi`) și le trimite pe `/ws/alerts` doar prima dată; `POST /alerts` (dispecer) validat. Verificat pe feed-ul real: 8 alerte (tramvaiul 1, troleibuzul 69), trimise o singură dată în două cicluri și nesalvate din nou după repornire; alerta de dispecer ajunge pe `/ws/alerts`; 403 pentru călător, 400/404 pentru date greșite.
-- Punctualitate: ETL-ul exportă orarul liniilor urmărite; backend-ul scrie în `arrival_delays` întârzierea fiecărei stații atinse; `GET /routes/{id}/punctuality` (călător) și `GET /stats/punctuality` (dispecer). Verificat: toate cele 1410 actualizări ale feed-ului se potrivesc cu orarul (aceeași stație), întârzieri plauzibile (mediană +4,7 min), trei rânduri recalculate manual din orar dau aceleași valori, fără dubluri; endpoint-urile testate cu token real (200/401/403/404/400).
-- `GET /stats/route-speeds` (dispecer) și `flask route-speeds` (aceleași date, fără token). Verificat pe istoricul real: 8,6–15,4 km/h pe linie și oră, identic cu un calcul independent în Python.
-- Viteze pe segmente: job periodic (`speeds.py`, 30 min, plus `flask compute-speeds`) care atribuie `vehicle_positions.segment_id` și rescrie `segment_speeds`; `GET /stats/segment-speeds` și `/stats/top-segments`. Verificat pe istoricul real: 83% din poziții primesc un segment, vitezele sunt de 4–26 km/h, iar o mostră urmărită manual din pozițiile brute (Calea Dorobanților → Roma, tramvaiul 1) dă același timp, 138 s. Topul e gol până când segmentele au cel puțin 3 mostre (câteva ore de colectare).
-- Baza mutată pe Supabase (comună pentru amândoi), cu tot istoricul. Verificat: aceleași rânduri în toate tabelele (11 569 de poziții etc.) și constrângerea UNIQUE; backend-ul și colectorul scriu acolo (poziții, întârzieri, alerte); endpoint-urile răspund în 0,2–0,4 s; harta live primește pozițiile la fel ca înainte; contul de dispecer și-a păstrat rolul. Baza locală (container + volum) a fost ștearsă după ce Supabase avea tot (18 983 de poziții față de 11 569 local).
-- Firebase configurat (proiect `isiproject-b65f5`, Email/Password). `GET /me`, `flask set-role`, validarea `POST /favorites` (400/404). Verificat cu token-uri Firebase reale (login prin REST, ca din Angular): 401 fără token sau cu token fals, utilizator nou = `calator`, 403 pentru călător pe `/stats/*`, 200 pentru dispecer, favorite adăugate, listate și șterse, iar favoritul altui utilizator → 404.
+Lanțul merge cap-coadă cu date reale: feed TPBI → colector → RabbitMQ → Flask → Supabase, plus `/ws/vehicles`, `/ws/alerts` și toate endpoint-urile din „API REST”. Nu mai lipsește nimic din lista inițială. Pornirea e în „Pornire locală”, regulile în „Reguli de calcul”.
+
+Cum a fost verificat:
+- Datele statice: 5 linii, 300 de stații și 300 de segmente, care acoperă 98–100% din fiecare traseu.
+- Colectorul: 58–63 de vehicule pe ciclu, toate cu `direction_id`, fără poziții duble; reia singur după o cădere de rețea. Harta live e confirmată în browser, iar o eroare de DB nu oprește broadcast-ul.
+- Sosirile: comparate pe stații reale, inclusiv stații cu mai multe linii.
+- Rolurile: token-uri Firebase reale (401 fără token, 403 pentru călător pe `/stats/*`, 200 pentru dispecer; favoritul altui utilizator → 404).
+- Vitezele: pe linie, 8,6–15,4 km/h, identic cu un calcul independent; pe segmente, 4–26 km/h, iar o mostră urmărită manual în pozițiile brute dă același timp (138 s).
+- Punctualitatea: toate actualizările feed-ului se potrivesc cu orarul, iar trei rânduri recalculate manual dau aceleași valori.
+- Alertele TPBI (8 active) se trimit o singură dată și nu se salvează din nou după repornire; modul demo arată 30 de vehicule simulate, niciunul în DB.
+- Baza a fost mutată pe Supabase cu rânduri identice în toate tabelele; baza locală a fost ștearsă după.
 
 Decizii:
-- Segmentele se generează în ETL, din același shape ca harta: aceleași `stop_id` și aceeași geometrie în DB și pe hartă.
-- `segment_id` se atribuie în lot, nu la salvare: colectarea nu depinde de segmente, iar segmentele se pot regenera oricând.
-- CORS scris de mână (`after_request`), fără `flask-cors`: o singură origine, câteva linii.
-- Viteza pe linie se calculează la cerere din pozițiile brute (fără tabel nou): volumul e mic (5 linii) și e o statistică de rezervă până la harta pe segmente, care citește doar din `segment_speeds`.
-- `direction_id` îl completează colectorul (din `trips.csv`), nu backend-ul: câmpul din contract ajunge completat la toți consumatorii (DB, `/ws/vehicles`, frontend).
-- Punctualitatea folosește orarul static (decis de Andu, 14 decembrie 2026): feed-ul nu are `delay`, iar fără orar nu există întârziere de măsurat.
-- Baza de date pe Supabase (decis de Andu și Petrișor, 14 decembrie 2026): amândoi pot colecta oricând în același istoric, fără laptop pornit permanent și fără spațiu ocupat local. E tot PostgreSQL, doar găzduit; RabbitMQ rămâne local.
-- Portul backend-ului e configurabil (`PORT`, implicit 5000): pe macOS, 5000 e ocupat de AirPlay Receiver, deci local se folosește 5001 (și același port în `environment.ts`).
+- Segmentele vin din ETL, din același shape ca harta: aceleași `stop_id` și aceeași geometrie peste tot.
+- `segment_id` se atribuie în lot, nu la salvare: colectarea nu depinde de segmente, care se pot regenera oricând.
+- `direction_id` îl completează colectorul (din `trips.csv`), ca să ajungă la toți consumatorii.
+- Viteza pe linie se calculează la cerere din pozițiile brute (volum mic); harta pe segmente citește doar din `segment_speeds`.
+- Punctualitatea folosește orarul static, pentru că feed-ul nu trimite `delay` (Andu, 14 decembrie 2026).
+- Baza pe Supabase (Andu și Petrișor, 14 decembrie 2026): istoric comun, fără laptop pornit permanent; RabbitMQ rămâne local.
+- CORS scris de mână (o singură origine); portul e configurabil (`PORT`), pentru că pe macOS 5000 e ocupat de AirPlay.
 
-Ce lipsește: nimic din lista inițială. Rămân doar punctele de decis împreună de mai jos.
+### Comun (frontend ↔ backend)
 
-Legătura cu frontend-ul (contracte de respectat):
-- **Identificatori comuni:** `route_id`, `stop_id` și numele stațiilor sunt identice în PostgreSQL și în layerele din ArcGIS Online (aceeași arhivă GTFS, aceleași `TRACKED_ROUTES`). Popup-ul stației, favoritele și sosirile se leagă după ele. În layer-ul de stații, câmpul `routes` conține `short_name`-urile liniilor, separate prin „, ”.
-- **`/stops/{stop_id}/arrivals`**: implementat în formatul propus (vezi „API REST”), gata pentru popup-ul stației.
-- **Mod demo în interfață:** nu există `GET` pentru starea curentă; comutatorul trimite `{ "enabled": … }` explicit și afișează `demo` din răspuns. La comutare, StreamLayer păstrează vehiculele vechi până la purge (5 min); interfața le poate șterge la comutare.
-- **De discutat – alerte la deschiderea aplicației:** `/ws/alerts` trimite doar alertele noi, deci banda de alerte pornește goală (acum există 8 alerte TPBI active pentru liniile noastre). Dacă vrem să le vedem la încărcare, e nevoie de un endpoint nou (de exemplu `GET /alerts`, alertele din ultimele N zile): de decis împreună, apoi îl face Andu.
-- **`GET /me`**: implementat și testat cu token real (vezi „API REST”); `AuthService` poate citi rolul de aici în loc de `calator` fix.
-- **Conturi de test** (Firebase): `calator@stb-live.test` și `dispecer@stb-live.test` (rolul `dispecer` e deja setat în baza comună); parolele le trimite Andu pe privat.
-- **Planificatorul A → B (`GET /plan`), dacă îl păstrăm:**
-  - porțiunile pe jos au coordonatele de capăt și o estimare calculată în backend (Haversine, ~5 km/h); ruta exactă o desenează frontend-ul cu `WalkingService`, doar pentru varianta aleasă, ca să nu consume credite ArcGIS;
-  - porțiunile cu vehiculul includ geometria (LineString GeoJSON), `short_name` și `route_type`; `segment_ids` singure nu ajung, pentru că geometria segmentelor e accesibilă doar dispecerului;
-  - stațiile din răspuns sunt obiecte `{ stop_id, name, lat, lon }`;
-  - `total_min` e marcat ca estimare.
+`route_id`, `stop_id` și numele stațiilor sunt identice în PostgreSQL și în layerele ArcGIS Online (aceeași arhivă GTFS, aceleași `TRACKED_ROUTES`); în layer-ul de stații, `routes` conține `short_name`-urile separate prin „, ”. Conturile de test sunt `calator@stb-live.test` și `dispecer@stb-live.test`.
+
+De decis împreună:
+- **Alertele la deschiderea aplicației.** `/ws/alerts` trimite doar alertele noi, deci banda pornește goală (acum sunt 8 alerte TPBI active). Pentru a le vedea la încărcare e nevoie de un `GET /alerts` (de exemplu, ultimele N zile); îl face Andu dacă îl vrem.
+- **Planificatorul A → B (`GET /plan`), dacă îl păstrăm.** Porțiunile pe jos ar avea doar capetele și o estimare Haversine (~5 km/h), iar ruta exactă o desenează frontend-ul cu `WalkingService`, doar pentru varianta aleasă. Porțiunile cu vehiculul ar include geometria, `short_name` și `route_type`, stațiile ca `{ stop_id, name, lat, lon }`, iar `total_min` ar fi marcat ca estimare.
 
 ### Extinderi planificate (după ce funcționează fluxul pe cele 5 linii)
 
