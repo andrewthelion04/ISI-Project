@@ -56,6 +56,19 @@ def create_app() -> Flask:
             hours = ", ".join(f"{h['hour']:02d}h {h['avg_speed_kmh']} km/h ({h['samples']})" for h in r["hours"])
             print(f"{r['short_name']:>4}: {hours}")
 
+    @app.cli.command("set-role")
+    @click.argument("email")
+    @click.argument("role", type=click.Choice(["calator", "dispecer"]))
+    def set_role(email, role):
+        """Set the role of a user who has signed in at least once (GET /me creates the row)."""
+        from .models import User
+        user = Session.query(User).filter_by(email=email).one_or_none()
+        if user is None:
+            raise click.ClickException(f"{email} not in users: sign in once in the app (GET /me) first.")
+        user.role = role
+        Session.commit()
+        print(f"{email}: {role}")
+
     @app.cli.command("load-static")
     def load_static():
         """Load routes, stops and segments from etl/output (run the ETL first)."""

@@ -27,6 +27,13 @@ def stop_arrivals(stop_id):
 
 # ---------- Traveler (calator) ----------
 
+@api.get("/me")
+@require_role("calator")
+def me():
+    """The signed-in user and their role (calator on first login; dispecer is set with `flask set-role`)."""
+    return jsonify({"uid": g.user.uid, "email": g.user.email, "role": g.user.role})
+
+
 @api.get("/favorites")
 @require_role("calator")
 def list_favorites():
@@ -37,10 +44,15 @@ def list_favorites():
 @api.post("/favorites")
 @require_role("calator")
 def add_favorite():
-    body = request.get_json(force=True)
-    if not body.get("route_id") and not body.get("stop_id"):
-        abort(400)
-    fav = Favorite(uid=g.user.uid, route_id=body.get("route_id"), stop_id=body.get("stop_id"))
+    body = request.get_json(silent=True) or {}
+    route_id, stop_id = body.get("route_id"), body.get("stop_id")
+    if not route_id and not stop_id:
+        abort(400, "Trimite route_id sau stop_id.")
+    if route_id and Session.get(Route, str(route_id)) is None:
+        abort(404, "Linia nu există.")
+    if stop_id and Session.get(Stop, str(stop_id)) is None:
+        abort(404, "Stația nu există.")
+    fav = Favorite(uid=g.user.uid, route_id=route_id, stop_id=stop_id)
     Session.add(fav)
     Session.commit()
     return jsonify({"id": fav.id}), 201
