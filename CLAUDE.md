@@ -170,7 +170,8 @@ Vizitator (fără autentificare):
 - `GET /stops/{stop_id}/arrivals` – liniile care opresc în stație și minutele până la următorul vehicul: `{ "stop_id", "arrivals": [ { "route_id", "short_name", "minutes", "live" } ] }`, întâi liniile live (crescător după minute), apoi cele cu `"minutes": null, "live": false` („fără date live”). Liniile stației vin din `segments`; stație necunoscută → 404.
 
 Călător:
-- `GET /favorites`, `POST /favorites`, `DELETE /favorites/{id}`
+- `GET /me` → `{ "uid", "email", "role" }`; la primul apel utilizatorul e creat în `users` cu rolul `calator`. Rolul `dispecer` se dă cu `flask set-role <email> dispecer` (după primul login). Pentru vizitator (fără token) răspunde 401.
+- `GET /favorites`, `POST /favorites` (`{ "route_id" }` și/sau `{ "stop_id" }`; 400 dacă lipsesc amândouă, 404 dacă nu există), `DELETE /favorites/{id}`
 - `GET /routes/{route_id}/punctuality` – întârzierea medie pe intervale orare
 
 Dispecer:
@@ -275,6 +276,7 @@ Făcut:
 - Backend-ul pornește fără Firebase (warning, rutele protejate → 503) și fără broker (se reconectează). Verificat cu `curl`.
 - `.env` încărcat cu python-dotenv; `.env.example` complet; CORS și erori JSON. Verificat: preflight `OPTIONS` din `localhost:4200` primește antetele CORS.
 - Review la `/ws/vehicles` (handshake + Web Mercator), testat cu flask-sock real și date reale: ecoul handshake-ului e corect; 203 vehicule într-un minut, pe toate cele 5 linii, toate în București. Rămâne de văzut vizual în browser (Chrome headless nu randează canvas-ul WebGL pe Mac).
+- `GET /me`, `flask set-role`, validarea `POST /favorites` (400/404). Verificat cu Flask test client și verificarea token-ului simulată: 401 fără token sau cu token invalid, 403 pentru călător pe `/stats/*`, 200 pentru dispecer. Testul cu token Firebase real rămâne de făcut.
 - `GET /stats/route-speeds` (dispecer) și `flask route-speeds` (aceleași date, fără token). Verificat pe istoricul real: 8,6–15,4 km/h pe linie și oră, identic cu un calcul independent în Python.
 - Sosiri: colectorul publică Trip Updates pe `stb/delays` (un mesaj per cursă), backend-ul ține în memorie ultimul mesaj per cursă (ignorat după 10 min fără actualizare), iar `GET /stops/{id}/arrivals` dă minutele până la următorul vehicul al fiecărei linii. Verificat pe stații reale (inclusiv stații cu două linii, 404 pentru stație necunoscută); predicțiile corespund unei viteze medii de ~11 km/h în linie dreaptă de la vehicul la stație.
 - Colectorul rulează cu date reale și completează `direction_id` din `etl/output/trips.csv`. Verificat: 58–63 de vehicule pe ciclu, toate cu sens; pozițiile ajung în `vehicle_positions` pe toate cele 5 linii, fără duplicate; reia singur după o cădere de rețea.
@@ -288,8 +290,7 @@ Decizii:
 - Portul backend-ului e configurabil (`PORT`, implicit 5000): pe macOS, 5000 e ocupat de AirPlay Receiver, deci local se folosește 5001 (și același port în `environment.ts`).
 
 Ce lipsește, în ordinea priorității:
-7. Proiect Firebase comun, `GET /me` → `{ uid, email, role }` și două conturi de test (`calator`, `dispecer`, rolul setat în `users`). Deblochează rolurile din interfață și testarea `/favorites`, `/alerts`, `/demo` (acum netestabile fără token).
-8. `POST /favorites`: 400/404 pentru `route_id` / `stop_id` inexistent, nu 500 din cheia străină.
+7. Proiect Firebase comun (Email/Password), cheia de service account în `FIREBASE_CREDENTIALS`, două conturi de test (`calator`, `dispecer`) și testul cu token real.
 10. `arrival_delays` și punctualitatea (vezi „De discutat”).
 11. Viteze pe segmente: job care atribuie `segment_id` și recalculează `segment_speeds`, apoi `/stats/segment-speeds` și `/stats/top-segments` (harta vitezelor, elementul distinctiv).
 
@@ -299,7 +300,7 @@ De discutat:
 Legătura cu frontend-ul (contracte de respectat):
 - **Identificatori comuni:** `route_id`, `stop_id` și numele stațiilor sunt identice în PostgreSQL și în layerele din ArcGIS Online (aceeași arhivă GTFS, aceleași `TRACKED_ROUTES`). Popup-ul stației, favoritele și sosirile se leagă după ele. În layer-ul de stații, câmpul `routes` conține `short_name`-urile liniilor, separate prin „, ”.
 - **`/stops/{stop_id}/arrivals`**: implementat în formatul propus (vezi „API REST”), gata pentru popup-ul stației.
-- **`GET /me`** trebuie să existe înainte de paginile Favorite și Dispecer.
+- **`GET /me`**: implementat (vezi „API REST”); funcționează cu token real după configurarea Firebase.
 - **Planificatorul A → B (`GET /plan`), dacă îl păstrăm:**
   - porțiunile pe jos au coordonatele de capăt și o estimare calculată în backend (Haversine, ~5 km/h); ruta exactă o desenează frontend-ul cu `WalkingService`, doar pentru varianta aleasă, ca să nu consume credite ArcGIS;
   - porțiunile cu vehiculul includ geometria (LineString GeoJSON), `short_name` și `route_type`; `segment_ids` singure nu ajung, pentru că geometria segmentelor e accesibilă doar dispecerului;
