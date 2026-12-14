@@ -256,6 +256,7 @@ Făcut:
 - Broadcast-ul pe `/ws/vehicles` nu mai depinde de salvare; pozițiile repetate de feed (același vehicul, același timestamp) nu se mai salvează; sumar în log la 5 min. Verificat: un mesaj cu `route_id` inexistent ajunge pe WebSocket, iar eroarea de cheie străină apare doar în log.
 - Backend-ul pornește fără Firebase (warning, rutele protejate → 503) și fără broker (se reconectează). Verificat cu `curl`.
 - `.env` încărcat cu python-dotenv; `.env.example` complet; CORS și erori JSON. Verificat: preflight `OPTIONS` din `localhost:4200` primește antetele CORS.
+- Review la `/ws/vehicles` (handshake + Web Mercator), testat cu flask-sock real și date reale: ecoul handshake-ului e corect; 203 vehicule într-un minut, pe toate cele 5 linii, toate în București. Rămâne de văzut vizual în browser (Chrome headless nu randează canvas-ul WebGL pe Mac).
 - Colectorul rulează cu date reale și completează `direction_id` din `etl/output/trips.csv`. Verificat: 58–63 de vehicule pe ciclu, toate cu sens; pozițiile ajung în `vehicle_positions` pe toate cele 5 linii, fără duplicate; reia singur după o cădere de rețea.
 
 Decizii:
@@ -266,7 +267,6 @@ Decizii:
 - Portul backend-ului e configurabil (`PORT`, implicit 5000): pe macOS, 5000 e ocupat de AirPlay Receiver, deci local se folosește 5001 (și același port în `environment.ts`).
 
 Ce lipsește, în ordinea priorității:
-6. Review la fix-ul `/ws/vehicles` (handshake + Web Mercator) și un test cu flask-sock real.
 7. Proiect Firebase comun, `GET /me` → `{ uid, email, role }` și două conturi de test (`calator`, `dispecer`, rolul setat în `users`). Deblochează rolurile din interfață și testarea `/favorites`, `/alerts`, `/demo` (acum netestabile fără token).
 8. `POST /favorites`: 400/404 pentru `route_id` / `stop_id` inexistent, nu 500 din cheia străină.
 10. Trip Updates → `stb/delays`, upsert în `arrival_delays` și `/stops/{id}/arrivals` (deblochează popup-ul cu sosiri). Punctualitatea depinde de aceste date, nu de viteze.
