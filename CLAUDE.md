@@ -296,7 +296,7 @@ Implementare ArcGIS:
 
 ## Starea implementării
 
-Actualizată la 14 decembrie 2026 (Andu), 13 decembrie 2026 (Petrișor). Fiecare membru își actualizează partea lui.
+Actualizată la 14 decembrie 2026 (Andu), 13 decembrie 2026 (Petrișor). Fiecare membru își actualizează partea lui. Aici stă doar starea curentă și ce urmează; ce s-a făcut în fiecare sesiune se scrie în `PROGRESS.md`.
 
 ### Petrișor (hartă și interfață)
 
@@ -324,17 +324,7 @@ Erorile backend-ului au corp `{ error, status, message }`: 401 = fără login sa
 
 ### Andu (date și backend)
 
-Lanțul merge cap-coadă cu date reale: feed TPBI → colector → RabbitMQ → Flask → Supabase, plus `/ws/vehicles`, `/ws/alerts` și toate endpoint-urile din „API REST”. Nu mai lipsește nimic din lista inițială. Pornirea e în „Pornire locală”, regulile în „Reguli de calcul”.
-
-Cum a fost verificat:
-- Datele statice: 5 linii, 300 de stații și 300 de segmente, care acoperă 98–100% din fiecare traseu.
-- Colectorul: 58–63 de vehicule pe ciclu, toate cu `direction_id`, fără poziții duble; reia singur după o cădere de rețea. Harta live e confirmată în browser, iar o eroare de DB nu oprește broadcast-ul.
-- Sosirile: comparate pe stații reale, inclusiv stații cu mai multe linii.
-- Rolurile: token-uri Firebase reale (401 fără token, 403 pentru călător pe `/stats/*`, 200 pentru dispecer; favoritul altui utilizator → 404).
-- Vitezele: pe linie, 8,6–15,4 km/h, identic cu un calcul independent; pe segmente, 4–26 km/h, iar o mostră urmărită manual în pozițiile brute dă același timp (138 s).
-- Punctualitatea: toate actualizările feed-ului se potrivesc cu orarul, iar trei rânduri recalculate manual dau aceleași valori.
-- Alertele TPBI (8 active) se trimit o singură dată și nu se salvează din nou după repornire; modul demo arată 30 de vehicule simulate, niciunul în DB.
-- Baza a fost mutată pe Supabase cu rânduri identice în toate tabelele; baza locală a fost ștearsă după.
+Lanțul merge cap-coadă cu date reale: feed TPBI → colector → RabbitMQ → Flask → Supabase, plus `/ws/vehicles`, `/ws/alerts` și toate endpoint-urile din „API REST”. Nu mai lipsește nimic din lista inițială. Pornirea e în „Pornire locală”, regulile în „Reguli de calcul”; ce s-a făcut și cum a fost verificat, în `PROGRESS.md`.
 
 Decizii:
 - Segmentele vin din ETL, din același shape ca harta: aceleași `stop_id` și aceeași geometrie peste tot.
