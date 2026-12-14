@@ -15,6 +15,9 @@ Output (etl/output/):
                       backend (`flask load-static`)
     trips.csv       - trip_id, route_id, direction_id for every trip of the tracked routes; the
                       collector fills direction_id from it (missing in the realtime feed)
+    stop_times.csv  - trip_id, stop_sequence, stop_id, arrival_time (scheduled, GTFS HH:MM:SS) for
+                      every trip of the tracked routes; the backend uses it ONLY for punctuality
+                      (delay = predicted - scheduled), never as a fallback for arrivals
 
 --publish also copies routes.geojson and stops.geojson to frontend/public/data/, where Angular
 serves them at /data/.
@@ -179,7 +182,11 @@ def main(source: Path, publish: bool) -> None:
     trip_route = {trip_id: shape_route[s] for trip_id, s in trip_shape.items() if s in shape_route}
     stop_routes: dict[str, set[str]] = defaultdict(set)
     trip_stops: dict[str, list[tuple[int, str]]] = defaultdict(list)
+    tracked_trips = {t[0] for t in trip_rows}
+    schedule_rows: list[tuple[str, int, str, str]] = []  # -> stop_times.csv
     for st in gtfs.rows("stop_times.txt"):
+        if st["trip_id"] in tracked_trips:
+            schedule_rows.append((st["trip_id"], int(st["stop_sequence"]), st["stop_id"], st["arrival_time"]))
         route_id = trip_route.get(st["trip_id"])
         if route_id:
             stop_routes[st["stop_id"]].add(route_id)
@@ -254,6 +261,10 @@ def main(source: Path, publish: bool) -> None:
         writer = csv.writer(f)
         writer.writerow(("trip_id", "route_id", "direction_id"))
         writer.writerows(sorted(trip_rows))
+    with open(OUT_DIR / "stop_times.csv", "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(("trip_id", "stop_sequence", "stop_id", "arrival_time"))
+        writer.writerows(sorted(schedule_rows))
 
     lines = ", ".join(f"{routes[rid]['route_short_name']} ({rid})" for rid in sorted(routes, key=lambda x: line_sort_key(routes[x]["route_short_name"])))
     print(f"lines:    {len(routes)}  [{lines}]")
@@ -261,6 +272,7 @@ def main(source: Path, publish: bool) -> None:
     print(f"stops:    {len(stop_features)}  -> {OUT_DIR / 'stops.geojson'}")
     print(f"segments: {len(segment_features)}  -> {OUT_DIR / 'segments.geojson'}")
     print(f"trips:    {len(trip_rows)}  -> {OUT_DIR / 'trips.csv'}")
+    print(f"schedule: {len(schedule_rows)}  -> {OUT_DIR / 'stop_times.csv'}")
 
     if publish:
         PUBLISH_DIR.mkdir(parents=True, exist_ok=True)
