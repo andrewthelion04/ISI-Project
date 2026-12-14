@@ -98,6 +98,8 @@ cd ../collector && python3 -m venv .venv && .venv/bin/pip install -r requirement
 caffeinate -is .venv/bin/python collector.py           # colectorul
 ```
 
+Cheia de service account Firebase stă în afara repository-ului (la Andu: `~/secrets/stb-firebase.json`), iar calea ei se pune în `FIREBASE_CREDENTIALS`. Rolul de dispecer se dă după primul login: `flask --app run set-role <email> dispecer`.
+
 Istoricul se strânge doar cât rulează toate patru (broker, Postgres, backend, colector): mesajele de poziție au QoS 0 și nu se păstrează dacă backend-ul e oprit. `caffeinate -s` ține Mac-ul treaz doar la priză; pe baterie sau cu capacul închis intră în sleep, iar colectorul reia singur după trezire.
 
 ## Mesagerie MQTT
@@ -283,7 +285,7 @@ Făcut:
 - Sosiri: colectorul publică Trip Updates pe `stb/delays` (un mesaj per cursă), backend-ul ține în memorie ultimul mesaj per cursă (ignorat după 10 min fără actualizare), iar `GET /stops/{id}/arrivals` dă minutele până la următorul vehicul al fiecărei linii. Verificat pe stații reale (inclusiv stații cu două linii, 404 pentru stație necunoscută); predicțiile corespund unei viteze medii de ~11 km/h în linie dreaptă de la vehicul la stație.
 - `GET /stats/route-speeds` (dispecer) și `flask route-speeds` (aceleași date, fără token). Verificat pe istoricul real: 8,6–15,4 km/h pe linie și oră, identic cu un calcul independent în Python.
 - Viteze pe segmente: job periodic (`speeds.py`, 30 min, plus `flask compute-speeds`) care atribuie `vehicle_positions.segment_id` și rescrie `segment_speeds`; `GET /stats/segment-speeds` și `/stats/top-segments`. Verificat pe istoricul real: 83% din poziții primesc un segment, vitezele sunt de 4–26 km/h, iar o mostră urmărită manual din pozițiile brute (Calea Dorobanților → Roma, tramvaiul 1) dă același timp, 138 s. Topul e gol până când segmentele au cel puțin 3 mostre (câteva ore de colectare).
-- `GET /me`, `flask set-role`, validarea `POST /favorites` (400/404). Verificat cu Flask test client și verificarea token-ului simulată: 401 fără token sau cu token invalid, 403 pentru călător pe `/stats/*`, 200 pentru dispecer. Testul cu token Firebase real rămâne de făcut.
+- Firebase configurat (proiect `isiproject-b65f5`, Email/Password). `GET /me`, `flask set-role`, validarea `POST /favorites` (400/404). Verificat cu token-uri Firebase reale (login prin REST, ca din Angular): 401 fără token sau cu token fals, utilizator nou = `calator`, 403 pentru călător pe `/stats/*`, 200 pentru dispecer, favorite adăugate, listate și șterse, iar favoritul altui utilizator → 404.
 
 Decizii:
 - Segmentele se generează în ETL, din același shape ca harta: aceleași `stop_id` și aceeași geometrie în DB și pe hartă.
@@ -294,10 +296,9 @@ Decizii:
 - Portul backend-ului e configurabil (`PORT`, implicit 5000): pe macOS, 5000 e ocupat de AirPlay Receiver, deci local se folosește 5001 (și același port în `environment.ts`).
 
 Ce lipsește, în ordinea priorității:
-1. Proiect Firebase comun (Email/Password), cheia de service account în `FIREBASE_CREDENTIALS`, două conturi de test (`calator`, `dispecer`) și testul cu token real.
-2. `arrival_delays` și punctualitatea (vezi „De discutat”).
-3. Service Alerts → `stb/alerts` → `alerts` (`source = tpbi`), modul demo și simulatorul (prioritate mică).
-4. Dedupe-ul pozițiilor e în memorie: la repornirea backend-ului poate intra o dată aceeași poziție (inofensiv pentru calcule, perechile cu Δt = 0 se ignoră). Dacă deranjează: UNIQUE `(vehicle_id, recorded_at)`, schimbare de schemă.
+1. `arrival_delays` și punctualitatea (vezi „De discutat”).
+2. Service Alerts → `stb/alerts` → `alerts` (`source = tpbi`), modul demo și simulatorul (prioritate mică).
+3. Dedupe-ul pozițiilor e în memorie: la repornirea backend-ului poate intra o dată aceeași poziție (inofensiv pentru calcule, perechile cu Δt = 0 se ignoră). Dacă deranjează: UNIQUE `(vehicle_id, recorded_at)`, schimbare de schemă.
 
 De discutat:
 - Feed-ul TPBI nu trimite `delay` în Trip Updates, doar ora prezisă. Pentru `arrival_delays` (punctualitate), întârzierea s-ar calcula ca oră prezisă − oră din orarul static (`stop_times.txt`, exportat de ETL pentru liniile urmărite). Nu e o rezervă pentru sosiri (care rămân doar live), dar folosește orarul static: de decis înainte de punctualitate.
@@ -305,7 +306,8 @@ De discutat:
 Legătura cu frontend-ul (contracte de respectat):
 - **Identificatori comuni:** `route_id`, `stop_id` și numele stațiilor sunt identice în PostgreSQL și în layerele din ArcGIS Online (aceeași arhivă GTFS, aceleași `TRACKED_ROUTES`). Popup-ul stației, favoritele și sosirile se leagă după ele. În layer-ul de stații, câmpul `routes` conține `short_name`-urile liniilor, separate prin „, ”.
 - **`/stops/{stop_id}/arrivals`**: implementat în formatul propus (vezi „API REST”), gata pentru popup-ul stației.
-- **`GET /me`**: implementat (vezi „API REST”); funcționează cu token real după configurarea Firebase.
+- **`GET /me`**: implementat și testat cu token real (vezi „API REST”); `AuthService` poate citi rolul de aici în loc de `calator` fix.
+- **Conturi de test** (Firebase): `calator@stb-live.test` și `dispecer@stb-live.test` (rol setat în `users`); parolele sunt la Andu, în afara repository-ului.
 - **Planificatorul A → B (`GET /plan`), dacă îl păstrăm:**
   - porțiunile pe jos au coordonatele de capăt și o estimare calculată în backend (Haversine, ~5 km/h); ruta exactă o desenează frontend-ul cu `WalkingService`, doar pentru varianta aleasă, ca să nu consume credite ArcGIS;
   - porțiunile cu vehiculul includ geometria (LineString GeoJSON), `short_name` și `route_type`; `segment_ids` singure nu ajung, pentru că geometria segmentelor e accesibilă doar dispecerului;
