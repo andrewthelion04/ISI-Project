@@ -7,6 +7,7 @@ from collections import Counter
 from datetime import datetime
 
 import paho.mqtt.client as mqtt
+from sqlalchemy.dialects.postgresql import insert
 
 from . import arrivals, realtime
 from .db import Session
@@ -58,21 +59,21 @@ def _save_position(msg: dict) -> None:
     if _last_saved.get(msg["vehicle_id"]) == msg["timestamp"]:
         _counts["duplicate"] += 1
         return
-    pos = VehiclePosition(
+    # segment_id is assigned later, in batch, from the history (speeds.py).
+    stmt = insert(VehiclePosition).values(
         vehicle_id=msg["vehicle_id"],
         trip_id=msg["trip_id"],
         route_id=msg["route_id"],
         direction_id=msg["direction_id"],
-        segment_id=None,  # assigned later, in batch, from the history
         lat=msg["lat"],
         lon=msg["lon"],
         recorded_at=datetime.fromisoformat(msg["timestamp"].replace("Z", "+00:00")),
-    )
+    ).on_conflict_do_nothing(index_elements=["vehicle_id", "recorded_at"])
     try:
-        Session.add(pos)
+        inserted = Session.execute(stmt).rowcount
         Session.commit()
         _last_saved[msg["vehicle_id"]] = msg["timestamp"]
-        _counts["saved"] += 1
+        _counts["saved" if inserted else "duplicate"] += 1
     except Exception:
         Session.rollback()
         _counts["failed"] += 1
