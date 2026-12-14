@@ -1,4 +1,6 @@
 """Dispatcher statistics computed from the position history."""
+import json
+
 from sqlalchemy import text
 
 from .db import Session
@@ -47,3 +49,51 @@ def route_speeds(days: int = 7) -> dict:
         r = routes.setdefault(route_id, {"route_id": route_id, "short_name": short_name, "hours": []})
         r["hours"].append({"hour": hour, "avg_speed_kmh": round(float(speed), 1), "samples": samples})
     return {"days": days, "routes": list(routes.values())}
+
+
+# Segments with fewer samples than this are left out of the top (one slow trip is not a pattern).
+TOP_MIN_SAMPLES = 3
+
+
+def _segment_rows(hour: int | None):
+    """segment_speeds joined with segments, routes and stop names (reads only the aggregate)."""
+    sql = text("""
+        SELECT g.id, g.route_id, r.short_name, r.route_type, g.direction_id, g.sequence,
+               g.from_stop_id, fs.name, g.to_stop_id, ts.name, g.length_m, g.geometry,
+               SUM(s.avg_speed_kmh * s.samples) / SUM(s.samples) AS avg_speed_kmh, SUM(s.samples) AS samples
+        FROM segment_speeds s
+        JOIN segments g ON g.id = s.segment_id
+        JOIN routes r ON r.route_id = g.route_id
+        JOIN stops fs ON fs.stop_id = g.from_stop_id
+        JOIN stops ts ON ts.stop_id = g.to_stop_id
+        WHERE (CAST(:hour AS int) IS NULL OR s.hour = :hour)
+        GROUP BY g.id, r.short_name, r.route_type, fs.name, ts.name
+    """)
+    return Session.execute(sql, {"hour": hour}).all()
+
+
+def _segment_dict(row, with_geometry: bool) -> dict:
+    (seg_id, route_id, short_name, route_type, direction_id, sequence,
+     from_id, from_name, to_id, to_name, length_m, geometry, speed, samples) = row
+    d = {
+        "segment_id": seg_id, "route_id": route_id, "short_name": short_name, "route_type": route_type,
+        "direction_id": direction_id, "sequence": sequence,
+        "from_stop": {"stop_id": from_id, "name": from_name}, "to_stop": {"stop_id": to_id, "name": to_name},
+        "length_m": length_m, "avg_speed_kmh": round(float(speed), 1), "samples": int(samples),
+    }
+    if with_geometry:
+        d["geometry"] = json.loads(geometry)
+    return d
+
+
+def segment_speeds(hour: int) -> dict:
+    """Speed map for one local hour: every segment with data, with its GeoJSON geometry (WGS84)."""
+    rows = sorted(_segment_rows(hour), key=lambda r: (r[1], r[4], r[5]))
+    return {"hour": hour, "segments": [_segment_dict(r, with_geometry=True) for r in rows]}
+
+
+def top_segments(hour: int | None, limit: int) -> dict:
+    """Slowest segments (all hours, or one local hour), with at least TOP_MIN_SAMPLES samples."""
+    rows = [r for r in _segment_rows(hour) if r[13] >= TOP_MIN_SAMPLES]
+    rows.sort(key=lambda r: r[12])
+    return {"hour": hour, "min_samples": TOP_MIN_SAMPLES, "segments": [_segment_dict(r, with_geometry=False) for r in rows[:limit]]}

@@ -90,16 +90,21 @@ def route_speeds():
 @api.get("/stats/segment-speeds")
 @require_role("dispecer")
 def segment_speeds():
+    # Reads ONLY from segment_speeds (+ segments.geometry), never from raw positions.
     hour = request.args.get("hour", type=int)
-    # TODO: read ONLY from segment_speeds (+ segments.geometry), never from raw positions
-    return jsonify({"hour": hour, "segments": []})
+    if hour is None or not 0 <= hour <= 23:
+        abort(400, "hour trebuie să fie între 0 și 23.")
+    return jsonify(stats.segment_speeds(hour))
 
 
 @api.get("/stats/top-segments")
 @require_role("dispecer")
 def top_segments():
-    # TODO: slowest segments from segment_speeds
-    return jsonify([])
+    hour = request.args.get("hour", type=int)
+    limit = request.args.get("limit", default=10, type=int)
+    if hour is not None and not 0 <= hour <= 23:
+        abort(400, "hour trebuie să fie între 0 și 23.")
+    return jsonify(stats.top_segments(hour, max(1, min(limit, 50))))
 
 
 @api.get("/stats/punctuality")
