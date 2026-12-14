@@ -10,7 +10,7 @@ _lock = threading.Lock()
 
 state = {
     "demo": False,          # False -> real positions on /ws/vehicles, True -> simulated
-    "trip_updates": {},     # (trip_id, stop_id) -> latest delay message
+    "trip_updates": {},     # trip_id -> latest stb/delays message (predicted arrivals of that trip)
 }
 
 _clients: dict[str, set] = {"vehicles": set(), "alerts": set()}

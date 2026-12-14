@@ -48,6 +48,8 @@ class Segment(Base):
 
 class VehiclePosition(Base):
     __tablename__ = "vehicle_positions"
+    # The feed repeats a position until the vehicle reports again: store each report once.
+    __table_args__ = (UniqueConstraint("vehicle_id", "recorded_at"),)
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     vehicle_id: Mapped[str] = mapped_column(String, index=True)
     trip_id: Mapped[str | None] = mapped_column(String, index=True)

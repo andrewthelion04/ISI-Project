@@ -30,7 +30,7 @@ Nouă componente, datele circulă într-o singură direcție:
 ```
 Feed GTFS-RT TPBI --(HTTP GET, Protobuf, ~30 s)--> Colector Python --(MQTT publish)--> Broker RabbitMQ (plugin MQTT, Docker)
 Simulator (mod demo) --(MQTT publish, topic demo)-----------------------------------^
-Broker --(MQTT subscribe)--> Backend Flask --> PostgreSQL (istoric)
+Broker --(MQTT subscribe)--> Backend Flask --> PostgreSQL pe Supabase (istoric, bază comună)
 Backend Flask --(REST /api/v1 + WebSocket)--> Aplicația Angular (ArcGIS Maps SDK)
 Aplicația Angular --> ArcGIS Online (feature layers stații/trasee, Route, Service Area, Geocoding)
 Aplicația Angular --> Firebase Authentication (login)
@@ -44,14 +44,16 @@ Principii de integrare (din curs):
 
 **Firebase este folosit doar pentru autentificare.** Toate datele aplicației (inclusiv utilizatori cu roluri, favorite, alerte) sunt în PostgreSQL.
 
+**Baza de date e una singură, comună, pe Supabase.** Broker-ul, backend-ul și colectorul rulează pe laptopul fiecăruia, când poate; oricine le are pornite adaugă istoric în aceeași bază. Pot rula amândoi în același timp: pozițiile duble se ignoră (UNIQUE), întârzierile se actualizează pe același rând.
+
 ## Tehnologii
 
 - **Frontend:** Angular 21 (TypeScript, SPA), ArcGIS Maps SDK for JavaScript (`<arcgis-map>`, `@arcgis/core`), SDK Firebase pentru autentificare.
 - **GIS:** ArcGIS Online (hosted feature layers pentru stații și trasee; servicii Route, Service Area, Geocoding; acces cu cheie API ArcGIS).
 - **Colector și simulator:** Python, `requests`, `gtfs-realtime-bindings`, `paho-mqtt`.
 - **Broker:** RabbitMQ în Docker, cu pluginul MQTT activat.
-- **Backend:** Flask, `flask-sock` (WebSocket standard; **nu** Socket.IO, pe care StreamLayer nu îl înțelege), SQLAlchemy, `paho-mqtt`, `firebase-admin`.
-- **Bază de date:** PostgreSQL.
+- **Backend:** Flask, `flask-sock` (WebSocket standard; **nu** Socket.IO, pe care StreamLayer nu îl înțelege), SQLAlchemy, `paho-mqtt`, `firebase-admin`, `python-dotenv` (încarcă `.env` în backend și colector).
+- **Bază de date:** PostgreSQL 17, găzduit pe **Supabase** (plan gratuit, regiunea Frankfurt, proiect `lsbbgxqxnljlkrqudjvx`, organizația lui Andu). Supabase e folosit **doar** ca PostgreSQL: fără Supabase Auth, Storage sau API (autentificarea rămâne Firebase). Conexiune prin Session pooler (`DATABASE_URL` în `.env`). Planul gratuit are 500 MB; o oră de colectare ocupă ~1,5 MB (~300 de ore în total).
 - **ETL:** script Python (modulele standard `csv` și `json`) care extrage liniile alese din GTFS static și produce GeoJSON.
 
 ## Surse de date (TPBI)
@@ -66,6 +68,8 @@ Principii de integrare (din curs):
   - `direction_id` **lipsește la toate vehiculele** din Vehicle Positions; sensul se deduce din `trips.txt` prin `trip_id`. `trip_id`, `route_id`, `vehicle.id` și `timestamp` sunt completate; `bearing` aproape mereu.
   - `route_id` diferă de numărul afișat al liniei (tramvaiul 1 are `route_id=68`).
   - `route_type` în datele TPBI: 0 = tramvai, 11 = troleibuz, 3 = autobuz (800 nu apare).
+  - `trip_id` din feed se găsește în `trips.txt` (55/55 vehicule ale liniilor urmărite, 14 decembrie 2026). Un vehicul raportează o poziție nouă la ~55 s (mediană); între timp, feed-ul repetă poziția veche.
+  - Trip Updates: `stop_time_update` are `stop_id`, `stop_sequence` și `arrival.time` (POSIX, absolut) la ~97% din stații; câmpul `delay` **lipsește complet**.
   - Stațiile de tramvai au `stop_id` diferit de cele de autobuz/troleibuz chiar în același loc (peroane separate): corespondențele se găsesc după distanță (~150 m), nu după `stop_id`.
 - Fișierele GTFS sunt mari: nu le încărca întregi în memorie fără motiv și nu le pune în repository.
 
@@ -76,9 +80,61 @@ Principii de integrare (din curs):
 - citește `TRACKED_ROUTES` din mediu (copie intenționată a `tracked_routes()` din `collector/common.py`, ca ETL-ul să nu depindă de `paho-mqtt`; păstrați același format);
 - alege shape-ul cel mai frecvent pe (linie, sens);
 - scrie `etl/output/routes.geojson` și `stops.geojson` (properties simple, `routes` ca text);
-- `--publish` copiază fișierele în `frontend/public/data/`.
+- scrie `etl/output/segments.geojson` (stație → stație pe shape-ul ales, după cea mai frecventă secvență de stații a curselor de pe shape; `length_m` Haversine) și `trips.csv` (`trip_id, route_id, direction_id`, toate cursele liniilor urmărite) și `stop_times.csv` (orarul static al acelor curse, doar pentru punctualitate);
+- segmentele cu o stație la peste 100 m de shape se sar, cu warning (tramvaiul 1, sensul 1: bucla de la capăt Romprim → Cimitirul Șerban Vodă nu e pe shape);
+- `--publish` copiază `routes.geojson` și `stops.geojson` în `frontend/public/data/`.
+
+Backend-ul încarcă `routes`, `stops` și `segments` din aceste fișiere cu `flask load-static` (upsert pentru linii și stații; segmentele se înlocuiesc).
 
 Fișierele generate sunt git-ignored.
+
+## Pornire locală
+
+Baza de date e pe Supabase și conține deja tot (linii, stații, segmente, istoric, conturi cu roluri). Pe laptop rulează doar RabbitMQ (Docker), backend-ul, colectorul și, pentru interfață, Angular.
+
+Pregătire, o singură dată:
+- `.env` în rădăcina proiectului, copiat din `.env.example`. `DATABASE_URL` e adresa Supabase din exemplu, cu parola primită de la Andu în locul `<PASSWORD>`. Parola RabbitMQ o alegi tu (e locală). `FIREBASE_CREDENTIALS` = calea către cheia ta Firebase (mai jos).
+- Arhiva GTFS descărcată în afara proiectului: `https://gtfs.tpbi.ro/regional/BUCHAREST-REGION.zip` → `~/gtfs-data/` (macOS) sau `%USERPROFILE%\gtfs-data\` (Windows). ETL-ul se rulează local la fiecare membru: colectorul are nevoie de `trips.csv`, backend-ul de `stop_times.csv`, harta de GeoJSON.
+- Cheia Firebase (service account): fiecare membru își generează cheia lui. Andu te adaugă în proiectul Firebase (`isiproject-b65f5`; Project settings → Users and permissions → Add member, rol Editor). Apoi: Project settings → Service accounts → Generate new private key. Fișierul îl ții în afara proiectului (ex. `~/secrets/stb-firebase.json` sau `C:\Users\<tu>\secrets\stb-firebase.json`). **Nu îl pune în repository** (`.gitignore` blochează `*firebase-adminsdk*.json`, dar nu te baza pe asta).
+- Parola bazei Supabase și parolele conturilor de test le primești de la Andu, pe privat. Nu le pune în cod, în commit-uri sau în Docmost.
+
+macOS (Andu):
+
+```bash
+docker compose up -d rabbitmq                          # doar broker-ul; baza e pe Supabase
+set -a && source .env && set +a && python3 etl/gtfs_to_geojson.py ~/gtfs-data/BUCHAREST-REGION.zip --publish
+cd backend && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+caffeinate -is .venv/bin/python run.py                 # backend (PORT=5001 în .env pe macOS)
+cd ../collector && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+caffeinate -is .venv/bin/python collector.py           # colectorul
+caffeinate -is .venv/bin/python simulator.py           # simulatorul (doar pentru modul demo)
+```
+
+Windows (Petrișor), în PowerShell, din rădăcina proiectului; fiecare proces care rămâne pornit (backend, colector, simulator, Angular) în terminalul lui:
+
+```powershell
+docker compose up -d rabbitmq
+$env:TRACKED_ROUTES = "68,247,75,184,146"              # ETL-ul nu citește .env
+py etl\gtfs_to_geojson.py $env:USERPROFILE\gtfs-data\BUCHAREST-REGION.zip --publish
+cd backend; py -m venv .venv; .venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\python run.py                            # backend pe http://localhost:5000
+cd ..\collector; py -m venv .venv; .venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\python collector.py                      # colectorul (alt terminal)
+.venv\Scripts\python simulator.py                      # simulatorul (alt terminal, doar pentru demo)
+```
+
+Pe Windows portul 5000 e liber: lasă `PORT=5000` în `.env` și URL-urile implicite din `environment.ts`.
+
+Verificare rapidă: http://localhost:5000/api/v1/routes (5001 pe macOS) întoarce cele 5 linii, iar backend-ul scrie în log `MQTT connected` și, la 5 min, `positions and delays stored`.
+
+Comenzi pe baza comună (din `backend/`; pe Windows `.venv\Scripts\flask`) – afectează datele amândurora:
+- `flask --app run set-role <email> dispecer` – rolul de dispecer, după primul login al contului (o singură dată, pentru amândoi).
+- `flask --app run load-static` – **doar** după ce se schimbă `TRACKED_ROUTES` sau arhiva GTFS, de un singur membru, anunțat: înlocuiește segmentele și golește `segment_speeds` (se recalculează singure).
+- `flask --app run init-db` – doar pentru o bază nouă (Supabase e deja creată).
+
+Spațiul ocupat (planul gratuit are 500 MB) se vede în panoul Supabase (Database → Usage) sau cu `select pg_size_pretty(pg_database_size('postgres'));`. Proiectele gratuite se pun pe pauză după o perioadă fără activitate; se repornesc din panoul Supabase (Andu).
+
+Istoricul se strânge cât rulează broker-ul, backend-ul și colectorul **la oricare dintre noi**: mesajele de poziție au QoS 0, deci colectorul și backend-ul trebuie pornite pe același laptop. `caffeinate -s` ține Mac-ul treaz doar la priză; pe baterie sau cu capacul închis intră în sleep, iar colectorul reia singur după trezire.
 
 ## Mesagerie MQTT
 
@@ -103,7 +159,25 @@ Formatul mesajului de poziție (contract între colector, simulator și backend;
 }
 ```
 
-`direction_id` poate fi `null` (lipsește din feed-ul realtime, vezi „Surse de date”). Contractul nu se schimbă, dar consumatorii trebuie să trateze `null`.
+`direction_id` vine completat de colector din `trips.csv`; poate fi `null` doar pentru o cursă care nu e în GTFS static. Consumatorii trebuie să trateze `null`.
+
+Formatul mesajului `stb/delays` (unul per cursă, la fiecare interogare; contract colector → backend):
+
+```json
+{
+  "trip_id": "TRIP_LV_146_0_81",
+  "route_id": "146",
+  "direction_id": 0,
+  "start_date": "20261214",
+  "vehicle_id": "1411",
+  "timestamp": "2026-12-14T13:34:49Z",
+  "stops": [{ "stop_id": "6552", "stop_sequence": 19, "arrival_time": "2026-12-14T13:36:22Z", "delay_s": null }]
+}
+```
+
+`arrival_time` e ora prezisă (UTC); `delay_s` e `null` cât timp feed-ul TPBI nu trimite `delay`.
+
+Formatul mesajului `stb/alerts` (unul per alertă TPBI care privește o linie urmărită, la fiecare interogare): `{ "alert_id", "route_ids": [...], "header", "description" }` (textele în română). Backend-ul îl salvează și îl trimite pe `/ws/alerts` doar prima dată.
 
 Pentru poziții, QoS 0 este suficient: următoarea poziție vine oricum la următoarea interogare.
 
@@ -111,10 +185,10 @@ Pentru poziții, QoS 0 este suficient: următoarea poziție vine oricum la urmă
 
 - `routes(route_id PK, short_name, route_type)` – liniile alese, din GTFS static.
 - `stops(stop_id PK, name, lat, lon)` – stațiile liniilor alese.
-- `segments(id PK, route_id FK, direction_id, sequence, from_stop_id FK→stops, to_stop_id FK→stops, length_m, geometry)` – porțiunea dintre două stații consecutive, pe fiecare sens, în ordinea parcurgerii. `geometry` este LineString GeoJSON (text), folosit pe harta vitezelor.
-- `vehicle_positions(id PK, vehicle_id, trip_id, route_id FK, direction_id, segment_id FK nullable, lat, lon, recorded_at)` – istoricul pozițiilor reale. `segment_id` se atribuie la salvare, pe baza cursei și a sensului.
-- `segment_speeds(segment_id FK, hour, avg_speed_kmh, samples)`, PK `(segment_id, hour)` – agregat recalculat periodic de backend din `vehicle_positions`. Harta vitezelor citește **doar** de aici, niciodată din pozițiile brute.
-- `arrival_delays(id PK, trip_id, route_id FK, stop_id FK, service_date, delay_s, observed_at)`, UNIQUE `(trip_id, stop_id, service_date)` – se păstrează ultima estimare (upsert), ca aceeași întârziere să nu fie numărată de mai multe ori.
+- `segments(id PK, route_id FK, direction_id, sequence, from_stop_id FK→stops, to_stop_id FK→stops, length_m, geometry)` – porțiunea dintre două stații consecutive, pe fiecare sens, în ordinea parcurgerii. `geometry` este LineString GeoJSON (text), folosit pe harta vitezelor. Se regenerează cu ETL + `flask load-static`; reîncărcarea golește `segment_speeds` și `vehicle_positions.segment_id` (derivate, se recalculează din istoric).
+- `vehicle_positions(id PK, vehicle_id, trip_id, route_id FK, direction_id, segment_id FK nullable, lat, lon, recorded_at)`, UNIQUE `(vehicle_id, recorded_at)` – istoricul pozițiilor reale; o poziție repetată de feed se ignoră (`ON CONFLICT DO NOTHING`). Pozițiile se salvează fără `segment_id`; acesta se atribuie ulterior, în lot, din istoric, de job-ul care recalculează `segment_speeds`.
+- `segment_speeds(segment_id FK, hour, avg_speed_kmh, samples)`, PK `(segment_id, hour)` – agregat recalculat periodic de backend din `vehicle_positions` (ultimele 7 zile, la 30 min și la pornire; manual cu `flask compute-speeds`). `hour` e ora locală a trecerii prin stația de început. Harta vitezelor citește **doar** de aici, niciodată din pozițiile brute.
+- `arrival_delays(id PK, trip_id, route_id FK, stop_id FK, service_date, delay_s, observed_at)`, UNIQUE `(trip_id, stop_id, service_date)` – se păstrează ultima estimare (upsert), ca aceeași întârziere să nu fie numărată de mai multe ori. Se scriu doar stațiile atinse (sau la sub 1 min); `observed_at` = ora (prezisă) a sosirii în stație, `delay_s` = sosire prezisă − oră din orar.
 - `users(uid PK, email, role)` – `uid` vine de la Firebase; `role` ∈ {`calator`, `dispecer`}. Vizitatorul nu are cont.
 - `favorites(id PK, uid FK, route_id FK nullable, stop_id FK nullable)` – CHECK: cel puțin unul dintre `route_id` și `stop_id` este completat.
 - `alerts(id PK, route_id FK nullable, created_by FK→users nullable, message, source, created_at)` – `source` ∈ {`dispecer`, `tpbi`}.
@@ -122,37 +196,46 @@ Pentru poziții, QoS 0 este suficient: următoarea poziție vine oricum la urmă
 ## Reguli de calcul
 
 - **Distanțe:** geodezic (formula Haversine) pe coordonate WGS84. Nu calcula niciodată distanțe sau viteze în coordonatele Web Mercator ale hărții (la latitudinea Bucureștiului, distanțele ar ieși cu ~40% mai mari).
+- **Viteza pe linie (pe ore):** perechi de poziții consecutive ale aceluiași vehicul pe aceeași cursă, cu 10–300 s între ele și sub 80 km/h; media pe oră = distanța totală / timpul total (viteza comercială, cu opririle incluse). Se calculează la cerere, din `vehicle_positions`, pe ultimele `days` zile.
 - **Viteza pe segment:** lungimea segmentului împărțită la timpul dintre trecerea aceleiași curse (`trip_id`) prin stația de început și prin cea de final. Mediile pe oră se scriu în `segment_speeds`.
+  - Fiecare poziție se proiectează pe lanțul de segmente al sensului ei (referențiere liniară, potrivire monotonă înainte, ignorată dacă e la peste 60 m de traseu). Trecerea printr-o stație se interpolează între două poziții consecutive aflate la cel mult 5 min una de alta.
+  - Trecerea e momentul sosirii în stație, deci un segment include oprirea în stația lui de început. Suma segmentelor dă timpul cursei.
+  - Media pe oră = lungimea totală / timpul total; vitezele peste 80 km/h se ignoră.
 - **Timpii de sosire:** din ultimele Trip Updates, ținute în memorie de backend. Dacă pentru o linie nu există estimare live, răspunsul marchează linia „fără date live”. Nu există rezervă pe orarul static.
+- **Punctualitate:** feed-ul TPBI nu trimite `delay`, deci întârzierea = sosirea prezisă − ora din orarul static (`etl/output/stop_times.csv`, potrivire după `trip_id` + `stop_sequence`; ziua de serviciu din `start_date`). Orarul static se folosește **doar** aici, pentru statistici. „La timp” = între −60 s și +180 s față de orar. Întârzierile peste o oră în valoare absolută se ignoră (potrivire greșită).
 - **Timpuri:** GTFS-RT folosește timestamp-uri POSIX (UTC). Afișarea se face în ora locală `Europe/Bucharest`.
 
 ## API REST (Flask, prefix `/api/v1`, JSON)
 
 Vizitator (fără autentificare):
 - `GET /routes`
-- `GET /stops/{stop_id}/arrivals` – liniile care opresc în stație și minutele până la următorul vehicul
+- `GET /stops/{stop_id}/arrivals` – liniile care opresc în stație și minutele până la următorul vehicul: `{ "stop_id", "arrivals": [ { "route_id", "short_name", "minutes", "live" } ] }`, întâi liniile live (crescător după minute), apoi cele cu `"minutes": null, "live": false` („fără date live”). Liniile stației vin din `segments`; stație necunoscută → 404.
 
 Călător:
-- `GET /favorites`, `POST /favorites`, `DELETE /favorites/{id}`
-- `GET /routes/{route_id}/punctuality` – întârzierea medie pe intervale orare
+- `GET /me` → `{ "uid", "email", "role" }`; la primul apel utilizatorul e creat în `users` cu rolul `calator`. Rolul `dispecer` se dă cu `flask set-role <email> dispecer` (după primul login). Pentru vizitator (fără token) răspunde 401.
+- `GET /favorites`, `POST /favorites` (`{ "route_id" }` și/sau `{ "stop_id" }`; 400 dacă lipsesc amândouă, 404 dacă nu există), `DELETE /favorites/{id}`
+- `GET /routes/{route_id}/punctuality?days=7` – întârzierea medie pe intervale orare: `{ "route_id", "days", "on_time_window_s": [-60, 180], "hours": [ { "hour", "avg_delay_s", "on_time_pct", "samples" } ] }`; linie necunoscută → 404
 
 Dispecer:
-- `GET /stats/segment-speeds?hour=17`
-- `GET /stats/top-segments`
-- `GET /stats/punctuality`
-- `POST /alerts` – salvează alerta (`source = dispecer`) și o trimite pe `/ws/alerts`
-- `POST /demo` – comută sursa pozițiilor trimise pe hartă (reală ↔ simulată)
+- `GET /stats/route-speeds?days=7` – viteza medie pe linie, pe ore locale: `{ "days", "routes": [ { "route_id", "short_name", "hours": [ { "hour", "avg_speed_kmh", "samples" } ] } ] }`; `days` între 1 și 90
+- `GET /stats/segment-speeds?hour=17` – `{ "hour", "segments": [ { "segment_id", "route_id", "short_name", "route_type", "direction_id", "sequence", "from_stop": { "stop_id", "name" }, "to_stop": {…}, "length_m", "avg_speed_kmh", "samples", "geometry" } ] }`; `geometry` e LineString GeoJSON în WGS84; `hour` obligatoriu (0–23)
+- `GET /stats/top-segments?hour=&limit=10` – cele mai lente segmente (toate orele sau o oră), cu cel puțin 3 mostre: `{ "hour", "min_samples", "segments": [ …, fără `geometry` ] }`
+- `GET /stats/punctuality?days=7` – pe linie: `{ "days", "on_time_window_s", "routes": [ { "route_id", "short_name", "avg_delay_s", "on_time_pct", "samples" } ] }`
+- `POST /alerts` – `{ "message", "route_id"? }`: salvează alerta (`source = dispecer`) și o trimite pe `/ws/alerts`; 400 fără mesaj, 404 pentru linie necunoscută
+- `POST /demo` – comută sursa pozițiilor trimise pe hartă (reală ↔ simulată): `{ "enabled": true|false }` (fără corp = inversează); răspuns `{ "demo": bool }`
 
 Autorizare:
 - Rutele protejate cer `Authorization: Bearer <Firebase ID token>`.
 - Backend-ul verifică token-ul cu `firebase-admin` (`auth.verify_id_token`) și citește rolul din tabela `users`.
-- Fără token valid → 401. Rol insuficient → 403. Ierarhia rolurilor: dispecerul are toate drepturile călătorului.
+- Fără token valid → 401. Rol insuficient → 403. Firebase neconfigurat pe server (`FIREBASE_CREDENTIALS` gol) → 503. Ierarhia rolurilor: dispecerul are toate drepturile călătorului.
+- Erorile au corp JSON: `{ "error", "status", "message" }`.
+- CORS: backend-ul permite originea din `CORS_ORIGIN` (implicit `http://localhost:4200`).
 - Autorizarea se face **întotdeauna pe server**; ascunderea în interfață nu este suficientă.
 
 ## WebSocket
 
 - `/ws/vehicles` – doar poziții, în formatul de entitate cerut de StreamLayer (geometrie + atribute, `vehicle_id` ca track id).
-- `/ws/alerts` – alerte noi (de la dispecer sau TPBI).
+- `/ws/alerts` – alerte noi (de la dispecer sau TPBI), câte un mesaj per alertă și linie: `{ "id", "route_id", "message", "source", "created_at" }`. O alertă TPBI se trimite o singură dată (când apare prima oară), deci un client conectat mai târziu nu o primește.
 - Canalele sunt separate pentru că StreamLayer nu poate interpreta alte tipuri de mesaje.
 
 Protocolul `/ws/vehicles`, verificat în sursa `@arcgis/core` 5.2.13 (`layers/graphics/sources/connections/WebSocketConnection.js`); documentația oficială nu descrie formatul:
@@ -163,7 +246,7 @@ Protocolul `/ws/vehicles`, verificat în sursa `@arcgis/core` 5.2.13 (`layers/gr
 
 ## Modul demo
 
-- Simulatorul rulează permanent și publică pe `stb/demo/{route_id}` poziții generate pe traseele reale, în același format.
+- Simulatorul rulează permanent și publică pe `stb/demo/{route_id}` poziții generate pe traseele reale, în același format: 3 vehicule pe sens (`vehicle_id` = `demo-{route_id}-{direction_id}-{k}`, `trip_id` = `null`), 15–22 km/h de-a lungul shape-ului din `etl/output/routes.geojson`, la 5 s.
 - `POST /api/v1/demo` schimbă doar sursa trimisă pe `/ws/vehicles`. Colectarea datelor reale continuă.
 - Pozițiile demo **nu se salvează niciodată** în baza de date.
 
@@ -213,7 +296,7 @@ Implementare ArcGIS:
 
 ## Starea implementării
 
-Actualizată la 13 decembrie 2026. Fiecare membru își actualizează partea lui.
+Actualizată la 14 decembrie 2026 (Andu), 13 decembrie 2026 (Petrișor). Fiecare membru își actualizează partea lui. Aici stă doar starea curentă și ce urmează; ce s-a făcut în fiecare sesiune se scrie în `PROGRESS.md`.
 
 ### Petrișor (hartă și interfață)
 
@@ -225,35 +308,40 @@ Făcut:
 - `StreamLayer` pentru vehicule live, verificat cu un server de test; fix-ul de handshake și Web Mercator din backend (`ws.py`, `realtime.py`) propus spre review lui Andu.
 - Panoul hărții: alegerea liniei (traseul și stațiile ei evidențiate), cea mai apropiată stație a liniei și ruta pe jos (ArcGIS Route, start din locația browserului sau ales pe hartă), zona de 5 / 10 minute pe jos (Service Area) din popup-ul stației. Verificat în Chrome headless cu serviciile ArcGIS reale. Branch `feature/route-service-area`.
 
-Urmează: testul StreamLayer cu lanțul real (după deblocările lui Andu), popup stații cu sosiri, roluri reale, paginile Favorite și Dispecer.
+Testul StreamLayer cu lanțul real e făcut (Andu, 14 decembrie 2026): vehiculele apar și se mișcă pe hartă.
 
-### Andu (date și backend) – de completat de Andu
+Mai departe (scris de Andu după terminarea backend-ului; Petrișor actualizează). Backend-ul e gata pentru tot ce urmează: formatele exacte sunt în „API REST” și „WebSocket”, iar apelurile protejate merg prin `HttpClient`, cu token-ul din interceptor.
 
-Ce știm că lipsește, în ordinea priorității. Primele patru pornesc istoricul; fiecare zi fără colector e istoric pierdut pentru harta vitezelor.
-1. **BLOCANT:** tabela `routes` e goală, iar cheia străină respinge salvarea în `vehicle_positions` → încărcarea `routes`, `stops` (și apoi `segments`) din GTFS, ca task separat, primul. Ideal din același ETL care produce GeoJSON-ul (`etl/gtfs_to_geojson.py`), ca harta și segmentele să folosească același shape și aceleași `stop_id`; de stabilit cine îl face.
-2. **BLOCANT:** în `mqtt_listener.py` (`_on_message`) poziția se salvează înainte de trimiterea pe `/ws/vehicles`, iar o eroare la salvare oprește și trimiterea → salvarea separată de broadcast (`try/except` doar în jurul salvării), ca o problemă de bază de date să nu oprească harta live.
-3. **BLOCANT:** backend-ul nu pornește fără `FIREBASE_CREDENTIALS` (`init_firebase` dă `KeyError`) → să pornească cu warning; rutele protejate răspund atunci cu eroare, restul merge.
-4. Colectorul pornit continuu, pe o mașină care nu intră în sleep (prioritate mare).
-5. `.env.example` complet: `RABBITMQ_*`, `POSTGRES_*`, `DATABASE_URL`, `GTFS_RT_VEHICLE_POSITIONS_URL`, `FIREBASE_CREDENTIALS`, `TRACKED_ROUTES`.
-6. Review la fix-ul `/ws/vehicles` (handshake + Web Mercator) și un test cu flask-sock real.
-7. Proiect Firebase comun, `GET /me` → `{ uid, email, role }` și două conturi de test (`calator`, `dispecer`, rolul setat în `users`). Deblochează rolurile din interfață și testarea `/favorites`, `/alerts`, `/demo` (acum netestabile fără token).
-8. `POST /favorites`: 400/404 pentru `route_id` / `stop_id` inexistent, nu 500 din cheia străină.
-9. Sensul vehiculului din `trips.txt` prin `trip_id`, ca task separat: îl folosesc salvarea pozițiilor, alerta „vehiculul e la 2 stații” și un eventual planificator.
-10. Trip Updates → `stb/delays`, upsert în `arrival_delays` și `/stops/{id}/arrivals` (deblochează popup-ul cu sosiri). Punctualitatea depinde de aceste date, nu de viteze.
-11. Segmente, viteze, API de statistici (harta vitezelor, elementul distinctiv).
+Întâi pornirea pe Windows, după „Pornire locală”: `.env` cu adresa Supabase, cheia ta Firebase și ETL-ul. Parola bazei și pe cele ale conturilor de test le primești de la Andu. Baza e comună, deci ai deja istoricul și contul de dispecer.
 
-De discutat (necesită acordul ambilor):
-- Pozițiile brute se salvează **fără** `segment_id`, iar atribuirea pe segmente se face ulterior, în lot, din istoric. Colectarea poate începe imediat, fără să aștepte segmentele. Contrazice „`segment_id` se atribuie la salvare” din „Baza de date”; dacă o acceptăm, se actualizează acea secțiune.
+Apoi rolul real în `AuthService`: după login (și la `onAuthStateChanged`), `GET /me` dă `role`, iar 401 înseamnă vizitator. Acum rolul e fix `calator`, deci paginile pe roluri nu se pot testa până nu e gata asta. Tot ca pas mic, popup-ul stației poate afișa sosirile din `/stops/{stop_id}/arrivals`: `minutes` (0 = „sosește”) când `live` e true, „fără date live” altfel; lista vine deja sortată.
 
-Legătura cu frontend-ul (contracte de respectat):
-- **Identificatori comuni:** `route_id`, `stop_id` și numele stațiilor sunt identice în PostgreSQL și în layerele din ArcGIS Online (aceeași arhivă GTFS, aceleași `TRACKED_ROUTES`). Popup-ul stației, favoritele și sosirile se leagă după ele. În layer-ul de stații, câmpul `routes` conține `short_name`-urile liniilor, separate prin „, ”.
-- **`/stops/{stop_id}/arrivals`** (format propus, de confirmat): `{ "stop_id": "...", "arrivals": [ { "route_id": "...", "short_name": "...", "minutes": 4, "live": true } ] }`; pentru o linie fără estimare live, `"minutes": null, "live": false` (afișat „fără date live”).
-- **`GET /me`** trebuie să existe înainte de paginile Favorite și Dispecer.
-- **Planificatorul A → B (`GET /plan`), dacă îl păstrăm:**
-  - porțiunile pe jos au coordonatele de capăt și o estimare calculată în backend (Haversine, ~5 km/h); ruta exactă o desenează frontend-ul cu `WalkingService`, doar pentru varianta aleasă, ca să nu consume credite ArcGIS;
-  - porțiunile cu vehiculul includ geometria (LineString GeoJSON), `short_name` și `route_type`; `segment_ids` singure nu ajung, pentru că geometria segmentelor e accesibilă doar dispecerului;
-  - stațiile din răspuns sunt obiecte `{ stop_id, name, lat, lon }`;
-  - `total_min` e marcat ca estimare.
+Partea cea mai importantă e pagina Dispecer, cu harta vitezelor (elementul distinctiv). Ea cere `/stats/segment-speeds?hour=H`, cu un slider pe oră. Fiecare segment are `geometry` în WGS84 (Polyline cu `spatialReference` 4326 într-un `GraphicsLayer`, reproiectat de SDK) și `avg_speed_kmh`, colorat roșu → verde (de exemplu ≤ 8, 8–15, ≥ 15 km/h). Lângă hartă stă topul segmentelor lente (`/stats/top-segments`), legat de hartă prin `segment_id`; opțional, un grafic cu viteza pe linie și oră din `/stats/route-speeds`. Restul paginii e simplu: punctualitatea pe linii (`/stats/punctuality`), formularul de alerte (`POST /alerts`) și comutatorul demo (`POST /demo`). Comutatorul trimite mereu `enabled` explicit, pentru că starea nu se poate citi, și golește vehiculele din StreamLayer la comutare.
+
+Pentru călător rămân favoritele (`/favorites`, cu punctualitatea pe ore a liniilor favorite din `/routes/{route_id}/punctuality`) și alerta „vehiculul e la 2 stații de tine”, calculată în frontend. Pentru ea, adaugă `direction_id` în `fields` ale StreamLayer (vine acum completat); ordinea stațiilor pe sens e în `etl/output/segments.geojson` (`sequence`). La final, banda de alerte (WebSocket simplu, nu StreamLayer, pe `${wsUrl}/alerts`) și zonele slab deservite.
+
+Erorile backend-ului au corp `{ error, status, message }`: 401 = fără login sau token expirat, 403 = rol insuficient, 503 = backend fără cheie Firebase. Mesajele 400/404 sunt în română și se pot afișa direct.
+
+### Andu (date și backend)
+
+Lanțul merge cap-coadă cu date reale: feed TPBI → colector → RabbitMQ → Flask → Supabase, plus `/ws/vehicles`, `/ws/alerts` și toate endpoint-urile din „API REST”. Nu mai lipsește nimic din lista inițială. Pornirea e în „Pornire locală”, regulile în „Reguli de calcul”; ce s-a făcut și cum a fost verificat, în `PROGRESS.md`.
+
+Decizii:
+- Segmentele vin din ETL, din același shape ca harta: aceleași `stop_id` și aceeași geometrie peste tot.
+- `segment_id` se atribuie în lot, nu la salvare: colectarea nu depinde de segmente, care se pot regenera oricând.
+- `direction_id` îl completează colectorul (din `trips.csv`), ca să ajungă la toți consumatorii.
+- Viteza pe linie se calculează la cerere din pozițiile brute (volum mic); harta pe segmente citește doar din `segment_speeds`.
+- Punctualitatea folosește orarul static, pentru că feed-ul nu trimite `delay` (Andu, 14 decembrie 2026).
+- Baza pe Supabase (Andu și Petrișor, 14 decembrie 2026): istoric comun, fără laptop pornit permanent; RabbitMQ rămâne local.
+- CORS scris de mână (o singură origine); portul e configurabil (`PORT`), pentru că pe macOS 5000 e ocupat de AirPlay.
+
+### Comun (frontend ↔ backend)
+
+`route_id`, `stop_id` și numele stațiilor sunt identice în PostgreSQL și în layerele ArcGIS Online (aceeași arhivă GTFS, aceleași `TRACKED_ROUTES`); în layer-ul de stații, `routes` conține `short_name`-urile separate prin „, ”. Conturile de test sunt `calator@stb-live.test` și `dispecer@stb-live.test`.
+
+De decis împreună:
+- **Alertele la deschiderea aplicației.** `/ws/alerts` trimite doar alertele noi, deci banda pornește goală (acum sunt 8 alerte TPBI active). Pentru a le vedea la încărcare e nevoie de un `GET /alerts` (de exemplu, ultimele N zile); îl face Andu dacă îl vrem.
+- **Planificatorul A → B (`GET /plan`), dacă îl păstrăm.** Porțiunile pe jos ar avea doar capetele și o estimare Haversine (~5 km/h), iar ruta exactă o desenează frontend-ul cu `WalkingService`, doar pentru varianta aleasă. Porțiunile cu vehiculul ar include geometria, `short_name` și `route_type`, stațiile ca `{ stop_id, name, lat, lon }`, iar `total_min` ar fi marcat ca estimare.
 
 ### Extinderi planificate (după ce funcționează fluxul pe cele 5 linii)
 

@@ -2,10 +2,10 @@
 from flask import Blueprint, abort, g, jsonify, request
 from sqlalchemy import select
 
-from . import realtime
+from . import alerts, arrivals, realtime, stats
 from .auth import require_role
 from .db import Session
-from .models import Alert, Favorite, Route
+from .models import Alert, Favorite, Route, Stop
 
 api = Blueprint("api", __name__, url_prefix="/api/v1")
 
@@ -20,12 +20,19 @@ def list_routes():
 
 @api.get("/stops/<stop_id>/arrivals")
 def stop_arrivals(stop_id):
-    # TODO: compute minutes to next vehicle from realtime.state["trip_updates"];
-    # mark routes without a live estimate as "fără date live" (no fallback to static schedule).
-    return jsonify({"stop_id": stop_id, "arrivals": []})
+    if Session.get(Stop, stop_id) is None:
+        abort(404, "Stația nu există.")
+    return jsonify({"stop_id": stop_id, "arrivals": arrivals.next_arrivals(stop_id)})
 
 
 # ---------- Traveler (calator) ----------
+
+@api.get("/me")
+@require_role("calator")
+def me():
+    """The signed-in user and their role (calator on first login; dispecer is set with `flask set-role`)."""
+    return jsonify({"uid": g.user.uid, "email": g.user.email, "role": g.user.role})
+
 
 @api.get("/favorites")
 @require_role("calator")
@@ -37,10 +44,15 @@ def list_favorites():
 @api.post("/favorites")
 @require_role("calator")
 def add_favorite():
-    body = request.get_json(force=True)
-    if not body.get("route_id") and not body.get("stop_id"):
-        abort(400)
-    fav = Favorite(uid=g.user.uid, route_id=body.get("route_id"), stop_id=body.get("stop_id"))
+    body = request.get_json(silent=True) or {}
+    route_id, stop_id = body.get("route_id"), body.get("stop_id")
+    if not route_id and not stop_id:
+        abort(400, "Trimite route_id sau stop_id.")
+    if route_id and Session.get(Route, str(route_id)) is None:
+        abort(404, "Linia nu există.")
+    if stop_id and Session.get(Stop, str(stop_id)) is None:
+        abort(404, "Stația nu există.")
+    fav = Favorite(uid=g.user.uid, route_id=route_id, stop_id=stop_id)
     Session.add(fav)
     Session.commit()
     return jsonify({"id": fav.id}), 201
@@ -60,45 +72,67 @@ def delete_favorite(fav_id):
 @api.get("/routes/<route_id>/punctuality")
 @require_role("calator")
 def route_punctuality(route_id):
-    # TODO: average delay per hour from arrival_delays
-    return jsonify({"route_id": route_id, "hours": []})
+    if Session.get(Route, route_id) is None:
+        abort(404, "Linia nu există.")
+    return jsonify(stats.route_punctuality(route_id, _days_arg()))
+
+
+def _days_arg() -> int:
+    days = request.args.get("days", default=7, type=int)
+    if not 1 <= days <= 90:
+        abort(400, "days trebuie să fie între 1 și 90.")
+    return days
 
 
 # ---------- Dispatcher (dispecer) ----------
 
+@api.get("/stats/route-speeds")
+@require_role("dispecer")
+def route_speeds():
+    return jsonify(stats.route_speeds(_days_arg()))
+
+
 @api.get("/stats/segment-speeds")
 @require_role("dispecer")
 def segment_speeds():
+    # Reads ONLY from segment_speeds (+ segments.geometry), never from raw positions.
     hour = request.args.get("hour", type=int)
-    # TODO: read ONLY from segment_speeds (+ segments.geometry), never from raw positions
-    return jsonify({"hour": hour, "segments": []})
+    if hour is None or not 0 <= hour <= 23:
+        abort(400, "hour trebuie să fie între 0 și 23.")
+    return jsonify(stats.segment_speeds(hour))
 
 
 @api.get("/stats/top-segments")
 @require_role("dispecer")
 def top_segments():
-    # TODO: slowest segments from segment_speeds
-    return jsonify([])
+    hour = request.args.get("hour", type=int)
+    limit = request.args.get("limit", default=10, type=int)
+    if hour is not None and not 0 <= hour <= 23:
+        abort(400, "hour trebuie să fie între 0 și 23.")
+    return jsonify(stats.top_segments(hour, max(1, min(limit, 50))))
 
 
 @api.get("/stats/punctuality")
 @require_role("dispecer")
 def punctuality():
-    # TODO: network-wide punctuality from arrival_delays
-    return jsonify([])
+    return jsonify(stats.network_punctuality(_days_arg()))
 
 
 @api.post("/alerts")
 @require_role("dispecer")
 def create_alert():
-    body = request.get_json(force=True)
-    alert = Alert(route_id=body.get("route_id"), created_by=g.user.uid, message=body["message"], source="dispecer")
+    body = request.get_json(silent=True) or {}
+    message = str(body.get("message") or "").strip()
+    route_id = body.get("route_id")
+    if not message:
+        abort(400, "Mesajul alertei lipsește.")
+    if route_id and Session.get(Route, str(route_id)) is None:
+        abort(404, "Linia nu există.")
+    alert = Alert(route_id=route_id or None, created_by=g.user.uid, message=message, source="dispecer")
     Session.add(alert)
     Session.commit()
-    payload = {"id": alert.id, "route_id": alert.route_id, "message": alert.message, "source": alert.source,
-               "created_at": alert.created_at.isoformat()}
-    realtime.broadcast("alerts", payload)
-    return jsonify(payload), 201
+    alerts.broadcast(alert)
+    return jsonify(alerts.payload(alert)), 201
 
 
 @api.post("/demo")
