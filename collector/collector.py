@@ -116,9 +116,37 @@ def publish_trip_updates(client, routes: set[str], directions: dict[str, int]) -
              feed.header.timestamp, len(feed.entity), published)
 
 
+def _ro_text(translated) -> str:
+    """Romanian translation of a GTFS-RT TranslatedString (first one if there is no 'ro')."""
+    texts = {t.language: t.text for t in translated.translation}
+    return texts.get("ro") or next(iter(texts.values()), "")
+
+
 def publish_service_alerts(client, routes: set[str], directions: dict[str, int]) -> None:
-    # TODO: parse Alert entities (informed_entity.route_id, header_text) and publish on TOPIC_ALERTS
-    _ = (client, routes, TOPIC_ALERTS)
+    """One message per alert that concerns a tracked line, on stb/alerts.
+
+    Published at every poll: the backend stores and forwards an alert only the first time.
+    """
+    url = os.environ.get("GTFS_RT_SERVICE_ALERTS_URL")
+    if not url:
+        return
+    feed = fetch_feed(url)
+    published = 0
+    for entity in feed.entity:
+        if not entity.HasField("alert"):
+            continue
+        alert = entity.alert
+        route_ids = sorted({ie.route_id for ie in alert.informed_entity if ie.route_id} & routes)
+        if not route_ids:
+            continue
+        publish_json(client, TOPIC_ALERTS, {
+            "alert_id": entity.id,
+            "route_ids": route_ids,
+            "header": _ro_text(alert.header_text),
+            "description": _ro_text(alert.description_text),
+        })
+        published += 1
+    log.info("service alerts: %d entities, %d published", len(feed.entity), published)
 
 
 def main() -> None:
