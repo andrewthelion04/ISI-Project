@@ -96,6 +96,7 @@ STB_START_SERVICES=0 .venv/bin/flask --app run init-db && STB_START_SERVICES=0 .
 caffeinate -is .venv/bin/python run.py                 # backend (PORT=5001 în .env pe macOS)
 cd ../collector && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 caffeinate -is .venv/bin/python collector.py           # colectorul
+caffeinate -is .venv/bin/python simulator.py           # simulatorul (doar pentru modul demo)
 ```
 
 O bază creată înainte de 14 decembrie 2026 are nevoie, o singură dată, de constrângerea nouă (`init-db` nu modifică tabele existente):
@@ -191,7 +192,7 @@ Dispecer:
 - `GET /stats/top-segments?hour=&limit=10` – cele mai lente segmente (toate orele sau o oră), cu cel puțin 3 mostre: `{ "hour", "min_samples", "segments": [ …, fără `geometry` ] }`
 - `GET /stats/punctuality?days=7` – pe linie: `{ "days", "on_time_window_s", "routes": [ { "route_id", "short_name", "avg_delay_s", "on_time_pct", "samples" } ] }`
 - `POST /alerts` – `{ "message", "route_id"? }`: salvează alerta (`source = dispecer`) și o trimite pe `/ws/alerts`; 400 fără mesaj, 404 pentru linie necunoscută
-- `POST /demo` – comută sursa pozițiilor trimise pe hartă (reală ↔ simulată)
+- `POST /demo` – comută sursa pozițiilor trimise pe hartă (reală ↔ simulată): `{ "enabled": true|false }` (fără corp = inversează); răspuns `{ "demo": bool }`
 
 Autorizare:
 - Rutele protejate cer `Authorization: Bearer <Firebase ID token>`.
@@ -215,7 +216,7 @@ Protocolul `/ws/vehicles`, verificat în sursa `@arcgis/core` 5.2.13 (`layers/gr
 
 ## Modul demo
 
-- Simulatorul rulează permanent și publică pe `stb/demo/{route_id}` poziții generate pe traseele reale, în același format.
+- Simulatorul rulează permanent și publică pe `stb/demo/{route_id}` poziții generate pe traseele reale, în același format: 3 vehicule pe sens (`vehicle_id` = `demo-{route_id}-{direction_id}-{k}`, `trip_id` = `null`), 15–22 km/h de-a lungul shape-ului din `etl/output/routes.geojson`, la 5 s.
 - `POST /api/v1/demo` schimbă doar sursa trimisă pe `/ws/vehicles`. Colectarea datelor reale continuă.
 - Pozițiile demo **nu se salvează niciodată** în baza de date.
 
@@ -289,6 +290,7 @@ Făcut:
 - Colectorul rulează cu date reale și completează `direction_id` din `etl/output/trips.csv`. Verificat: 58–63 de vehicule pe ciclu, toate cu sens; pozițiile ajung în `vehicle_positions` pe toate cele 5 linii, fără duplicate; reia singur după o cădere de rețea.
 - Review la `/ws/vehicles` (handshake + Web Mercator), testat cu flask-sock real și date reale: ecoul handshake-ului e corect; 203 vehicule într-un minut, pe toate cele 5 linii, toate în București. Confirmat vizual în browser: vehiculele apar și se mișcă pe hartă.
 - Sosiri: colectorul publică Trip Updates pe `stb/delays` (un mesaj per cursă), backend-ul ține în memorie ultimul mesaj per cursă (ignorat după 10 min fără actualizare), iar `GET /stops/{id}/arrivals` dă minutele până la următorul vehicul al fiecărei linii. Verificat pe stații reale (inclusiv stații cu două linii, 404 pentru stație necunoscută); predicțiile corespund unei viteze medii de ~11 km/h în linie dreaptă de la vehicul la stație.
+- Mod demo: simulatorul mișcă vehiculele pe traseele reale cu viteze realiste; `POST /demo` (dispecer) comută sursa de pe `/ws/vehicles`. Verificat cu token real și client WebSocket: demo oprit → doar vehicule reale; demo pornit → doar cele 30 simulate (11–21 km/h); oprit din nou → reale; 403 pentru călător; nicio poziție demo în DB.
 - Alerte: colectorul publică alertele TPBI ale liniilor urmărite pe `stb/alerts`; backend-ul le salvează în `alerts` (`source = tpbi`) și le trimite pe `/ws/alerts` doar prima dată; `POST /alerts` (dispecer) validat. Verificat pe feed-ul real: 8 alerte (tramvaiul 1, troleibuzul 69), trimise o singură dată în două cicluri și nesalvate din nou după repornire; alerta de dispecer ajunge pe `/ws/alerts`; 403 pentru călător, 400/404 pentru date greșite.
 - Punctualitate: ETL-ul exportă orarul liniilor urmărite; backend-ul scrie în `arrival_delays` întârzierea fiecărei stații atinse; `GET /routes/{id}/punctuality` (călător) și `GET /stats/punctuality` (dispecer). Verificat: toate cele 1410 actualizări ale feed-ului se potrivesc cu orarul (aceeași stație), întârzieri plauzibile (mediană +4,7 min), trei rânduri recalculate manual din orar dau aceleași valori, fără dubluri; endpoint-urile testate cu token real (200/401/403/404/400).
 - `GET /stats/route-speeds` (dispecer) și `flask route-speeds` (aceleași date, fără token). Verificat pe istoricul real: 8,6–15,4 km/h pe linie și oră, identic cu un calcul independent în Python.
@@ -304,12 +306,12 @@ Decizii:
 - Punctualitatea folosește orarul static (decis de Andu, 14 decembrie 2026): feed-ul nu are `delay`, iar fără orar nu există întârziere de măsurat.
 - Portul backend-ului e configurabil (`PORT`, implicit 5000): pe macOS, 5000 e ocupat de AirPlay Receiver, deci local se folosește 5001 (și același port în `environment.ts`).
 
-Ce lipsește, în ordinea priorității:
-1. Modul demo și simulatorul (prioritate mică).
+Ce lipsește: nimic din lista inițială. Rămân doar punctele de decis împreună de mai jos.
 
 Legătura cu frontend-ul (contracte de respectat):
 - **Identificatori comuni:** `route_id`, `stop_id` și numele stațiilor sunt identice în PostgreSQL și în layerele din ArcGIS Online (aceeași arhivă GTFS, aceleași `TRACKED_ROUTES`). Popup-ul stației, favoritele și sosirile se leagă după ele. În layer-ul de stații, câmpul `routes` conține `short_name`-urile liniilor, separate prin „, ”.
 - **`/stops/{stop_id}/arrivals`**: implementat în formatul propus (vezi „API REST”), gata pentru popup-ul stației.
+- **Mod demo în interfață:** nu există `GET` pentru starea curentă; comutatorul trimite `{ "enabled": … }` explicit și afișează `demo` din răspuns. La comutare, StreamLayer păstrează vehiculele vechi până la purge (5 min); interfața le poate șterge la comutare.
 - **Alerte la deschiderea aplicației:** `/ws/alerts` trimite doar alertele noi, deci banda de alerte pornește goală. Dacă vrem alertele active la încărcare, e nevoie de un endpoint nou (de exemplu `GET /alerts`): de decis împreună.
 - **`GET /me`**: implementat și testat cu token real (vezi „API REST”); `AuthService` poate citi rolul de aici în loc de `calator` fix.
 - **Conturi de test** (Firebase): `calator@stb-live.test` și `dispecer@stb-live.test` (rol setat în `users`); parolele sunt la Andu, în afara repository-ului.
