@@ -50,7 +50,7 @@ Principii de integrare (din curs):
 - **GIS:** ArcGIS Online (hosted feature layers pentru stații și trasee; servicii Route, Service Area, Geocoding; acces cu cheie API ArcGIS).
 - **Colector și simulator:** Python, `requests`, `gtfs-realtime-bindings`, `paho-mqtt`.
 - **Broker:** RabbitMQ în Docker, cu pluginul MQTT activat.
-- **Backend:** Flask, `flask-sock` (WebSocket standard; **nu** Socket.IO, pe care StreamLayer nu îl înțelege), SQLAlchemy, `paho-mqtt`, `firebase-admin`.
+- **Backend:** Flask, `flask-sock` (WebSocket standard; **nu** Socket.IO, pe care StreamLayer nu îl înțelege), SQLAlchemy, `paho-mqtt`, `firebase-admin`, `python-dotenv` (încarcă `.env` în backend și colector).
 - **Bază de date:** PostgreSQL.
 - **ETL:** script Python (modulele standard `csv` și `json`) care extrage liniile alese din GTFS static și produce GeoJSON.
 
@@ -150,7 +150,9 @@ Dispecer:
 Autorizare:
 - Rutele protejate cer `Authorization: Bearer <Firebase ID token>`.
 - Backend-ul verifică token-ul cu `firebase-admin` (`auth.verify_id_token`) și citește rolul din tabela `users`.
-- Fără token valid → 401. Rol insuficient → 403. Ierarhia rolurilor: dispecerul are toate drepturile călătorului.
+- Fără token valid → 401. Rol insuficient → 403. Firebase neconfigurat pe server (`FIREBASE_CREDENTIALS` gol) → 503. Ierarhia rolurilor: dispecerul are toate drepturile călătorului.
+- Erorile au corp JSON: `{ "error", "status", "message" }`.
+- CORS: backend-ul permite originea din `CORS_ORIGIN` (implicit `http://localhost:4200`).
 - Autorizarea se face **întotdeauna pe server**; ascunderea în interfață nu este suficientă.
 
 ## WebSocket
@@ -235,16 +237,18 @@ Urmează: testul StreamLayer cu lanțul real (după deblocările lui Andu), popu
 
 Făcut:
 - `routes`, `stops`, `segments` în PostgreSQL din ieșirea ETL-ului (`flask load-static`); verificat: 5 linii, 300 de stații, 300 de segmente, toate `stop_id` valide, suma segmentelor = 98–100% din shape pe fiecare sens, încărcare repetabilă.
+- Broadcast-ul pe `/ws/vehicles` nu mai depinde de salvare; pozițiile repetate de feed (același vehicul, același timestamp) nu se mai salvează; sumar în log la 5 min. Verificat: un mesaj cu `route_id` inexistent ajunge pe WebSocket, iar eroarea de cheie străină apare doar în log.
+- Backend-ul pornește fără Firebase (warning, rutele protejate → 503) și fără broker (se reconectează). Verificat cu `curl`.
+- `.env` încărcat cu python-dotenv; `.env.example` complet; CORS și erori JSON. Verificat: preflight `OPTIONS` din `localhost:4200` primește antetele CORS.
 
 Decizii:
 - Segmentele se generează în ETL, din același shape ca harta: aceleași `stop_id` și aceeași geometrie în DB și pe hartă.
 - `segment_id` se atribuie în lot, nu la salvare: colectarea nu depinde de segmente, iar segmentele se pot regenera oricând.
+- CORS scris de mână (`after_request`), fără `flask-cors`: o singură origine, câteva linii.
+- Portul backend-ului e configurabil (`PORT`, implicit 5000): pe macOS, 5000 e ocupat de AirPlay Receiver, deci local se folosește 5001 (și același port în `environment.ts`).
 
 Ce lipsește, în ordinea priorității:
-2. **BLOCANT:** în `mqtt_listener.py` (`_on_message`) poziția se salvează înainte de trimiterea pe `/ws/vehicles`, iar o eroare la salvare oprește și trimiterea → salvarea separată de broadcast (`try/except` doar în jurul salvării), ca o problemă de bază de date să nu oprească harta live.
-3. **BLOCANT:** backend-ul nu pornește fără `FIREBASE_CREDENTIALS` (`init_firebase` dă `KeyError`) → să pornească cu warning; rutele protejate răspund atunci cu eroare, restul merge.
 4. Colectorul pornit continuu, pe o mașină care nu intră în sleep (prioritate mare).
-5. `.env.example` complet: `RABBITMQ_*`, `POSTGRES_*`, `DATABASE_URL`, `GTFS_RT_VEHICLE_POSITIONS_URL`, `FIREBASE_CREDENTIALS`, `TRACKED_ROUTES`.
 6. Review la fix-ul `/ws/vehicles` (handshake + Web Mercator) și un test cu flask-sock real.
 7. Proiect Firebase comun, `GET /me` → `{ uid, email, role }` și două conturi de test (`calator`, `dispecer`, rolul setat în `users`). Deblochează rolurile din interfață și testarea `/favorites`, `/alerts`, `/demo` (acum netestabile fără token).
 8. `POST /favorites`: 400/404 pentru `route_id` / `stop_id` inexistent, nu 500 din cheia străină.
