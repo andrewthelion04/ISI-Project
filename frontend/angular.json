@@ -50,6 +50,11 @@
               {
                 "glob": "**/*",
                 "input": "public"
+              },
+              {
+                "glob": "Loading_Indicator_double_32.svg",
+                "input": "node_modules/@arcgis/core/assets/esri/themes/base/images",
+                "output": "assets/images"
               }
             ],
             "styles": [
