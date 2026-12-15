@@ -1,0 +1,28 @@
+:host { display: block; height: 100%; overflow-y: auto; }
+.page { max-width: 760px; padding: 1rem 1.5rem 2rem; font-size: .92rem; }
+section { margin-bottom: 2rem; }
+h2 { font-size: 1.1rem; margin: 0 0 .6rem; }
+h3 { font-size: .95rem; margin: 1rem 0 .4rem; }
+.muted { color: #6b7280; }
+.hint { color: #6b7280; margin: .4rem 0; }
+.status { background: #eef2ff; padding: .4rem .6rem; }
+.error { background: #fee2e2; color: #991b1b; padding: .4rem .6rem; }
+.field { display: block; margin: .9rem 0 .3rem; }
+input[type='search'], .field select { display: block; width: 100%; max-width: 420px; padding: .35rem .5rem; font: inherit; margin-top: .2rem; }
+select.inline { font: inherit; padding: .1rem .25rem; }
+button { font: inherit; padding: .25rem .6rem; cursor: pointer; }
+button.link { background: none; border: 0; color: #1b64be; padding: 0 .25rem; }
+.card { border: 1px solid #e5e7eb; border-radius: 6px; padding: .5rem .75rem; margin-bottom: .5rem; }
+.card header { display: flex; justify-content: space-between; gap: 1rem; align-items: start; }
+.arrivals { list-style: none; padding: 0; margin: .4rem 0 0; display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; }
+.results { list-style: none; padding: 0; margin: .3rem 0 0; max-width: 560px; }
+.results li { display: flex; justify-content: space-between; gap: 1rem; align-items: center; padding: .3rem 0; border-bottom: 1px solid #f1f1f1; }
+.chips { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: .4rem; }
+.chips li { display: flex; align-items: center; gap: .4rem; border: 1px solid #e5e7eb; border-radius: 1rem; padding: .15rem .3rem .15rem .6rem; }
+.line-swatch { width: .9rem; height: .25rem; border-radius: 1px; }
+table { border-collapse: collapse; width: 100%; max-width: 560px; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: .25rem .5rem; border-bottom: 1px solid #f1f1f1; }
+th { color: #6b7280; font-weight: 600; font-size: .85em; }
+.num { text-align: right; }
+.bar { display: inline-block; vertical-align: middle; width: 8rem; height: .6rem; background: #efefef; border-radius: 4px; overflow: hidden; margin-right: .4rem; }
+.bar span { display: block; height: 100%; background: #257de0; border-radius: 0 4px 4px 0; }

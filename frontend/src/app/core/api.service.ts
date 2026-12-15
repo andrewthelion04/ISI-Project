@@ -63,6 +63,27 @@ export interface TopSegments {
   segments: SegmentSpeed[];
 }
 
+export interface Favorite {
+  id: number;
+  route_id: string | null;
+  stop_id: string | null;
+}
+
+export interface HourPunctuality {
+  hour: number;
+  avg_delay_s: number;
+  on_time_pct: number;
+  samples: number;
+}
+
+export interface RoutePunctuality {
+  route_id: string;
+  days: number;
+  /** [-60, 180]: "la timp" = at most 1 min early and 3 min late against the static timetable. */
+  on_time_window_s: [number, number];
+  hours: HourPunctuality[];
+}
+
 @Injectable({ providedIn: 'root' })
 export class ApiService {
   private http = inject(HttpClient);
@@ -81,7 +102,19 @@ export class ApiService {
   }
 
   favorites() {
-    return this.http.get<any[]>(`${this.base}/favorites`);
+    return this.http.get<Favorite[]>(`${this.base}/favorites`);
+  }
+
+  addFavorite(favorite: { route_id: string } | { stop_id: string }) {
+    return this.http.post<{ id: number }>(`${this.base}/favorites`, favorite);
+  }
+
+  deleteFavorite(id: number) {
+    return this.http.delete<void>(`${this.base}/favorites/${id}`);
+  }
+
+  routePunctuality(routeId: string, days = 7) {
+    return this.http.get<RoutePunctuality>(`${this.base}/routes/${encodeURIComponent(routeId)}/punctuality`, { params: { days } });
   }
 
   segmentSpeeds(hour: number) {

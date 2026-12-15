@@ -1,4 +1,4 @@
-import { CUSTOM_ELEMENTS_SCHEMA, Component, OnDestroy, inject } from '@angular/core';
+import { CUSTOM_ELEMENTS_SCHEMA, Component, OnDestroy, effect, inject } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import '@arcgis/map-components/components/arcgis-map';
 import type { ResourceHandle } from '@arcgis/core/core/Handles';
@@ -15,6 +15,7 @@ import SimpleMarkerSymbol from '@arcgis/core/symbols/SimpleMarkerSymbol';
 import { environment } from '../../../environments/environment';
 import { ApiService, StopArrivals } from '../../core/api.service';
 import { BASEMAP, DataLayer, createRoutesLayer, createStopsLayer } from '../../core/arcgis-setup';
+import { FavoritesService } from '../../core/favorites.service';
 import { formatArrival, formatLocalTime } from '../../core/format';
 import { MapContext, MapToolsService } from './map-tools.service';
 import { ROUTE_TYPE_STYLES } from './route-types';
@@ -117,12 +118,13 @@ function vehiclesPopup(routes: Map<string, RouteInfo>) {
 }
 
 const WALK_AREA_ACTION = 'walk-area';
+const FAVORITE_ACTION = 'favorite-stop';
 
 /**
  * Stop popup: the lines of the stop and the live arrivals from /stops/{stop_id}/arrivals, read when
  * the popup opens (reopen the stop for fresh values). Built with textContent: names come from the feed.
  */
-function stopsPopup(loadArrivals: (stopId: string) => Promise<StopArrivals>) {
+function stopsPopup(loadArrivals: (stopId: string) => Promise<StopArrivals>, favoriteAction: ActionButton) {
   return new PopupTemplate({
     title: '{name}',
     outFields: ['*'],
@@ -160,7 +162,7 @@ function stopsPopup(loadArrivals: (stopId: string) => Promise<StopArrivals>) {
       }
       return el;
     },
-    actions: [new ActionButton({ id: WALK_AREA_ACTION, title: 'Zona de 5 / 10 minute pe jos', icon: 'walking' })],
+    actions: [new ActionButton({ id: WALK_AREA_ACTION, title: 'Zona de 5 / 10 minute pe jos', icon: 'walking' }), favoriteAction],
   });
 }
 
@@ -184,6 +186,13 @@ export class MapPage implements OnDestroy {
 
   private tools = inject(MapToolsService);
   private api = inject(ApiService);
+  private favorites = inject(FavoritesService);
+  /** Shown only to signed-in travellers (the backend checks the role again). */
+  private favoriteAction = new ActionButton({ id: FAVORITE_ACTION, title: 'Adaugă la favorite', icon: 'star', visible: false });
+
+  constructor() {
+    effect(() => (this.favoriteAction.visible = this.favorites.available()));
+  }
   private handles: ResourceHandle[] = [];
 
   ngOnDestroy() {
@@ -200,7 +209,7 @@ export class MapPage implements OnDestroy {
     const routesLayer = createRoutesLayer({ title: 'Trasee', renderer: routesRenderer() });
 
     const loadArrivals = (stopId: string) => firstValueFrom(this.api.arrivals(stopId));
-    const stopsLayer = createStopsLayer({ title: 'Stații', renderer: stopsRenderer(), popupTemplate: stopsPopup(loadArrivals) });
+    const stopsLayer = createStopsLayer({ title: 'Stații', renderer: stopsRenderer(), popupTemplate: stopsPopup(loadArrivals, this.favoriteAction) });
 
     // Walking area under the routes and stops; walking route above them, under the live vehicles.
     const areaLayer = new GraphicsLayer({ title: 'Zonă pe jos', listMode: 'hide' });
@@ -254,13 +263,27 @@ export class MapPage implements OnDestroy {
         () => view.popup,
         'trigger-action',
         (event: { action: { id?: string | null } }) => {
-          if (event.action.id !== WALK_AREA_ACTION) return;
-          const oid = view.popup?.selectedFeature?.attributes?.[layers.stopsLayer.objectIdField];
-          if (oid != null) this.tools.showArea(Number(oid));
+          const attributes = view.popup?.selectedFeature?.attributes;
+          if (event.action.id === WALK_AREA_ACTION) {
+            const oid = attributes?.[layers.stopsLayer.objectIdField];
+            if (oid != null) this.tools.showArea(Number(oid));
+          } else if (event.action.id === FAVORITE_ACTION && attributes?.['stop_id'] != null) {
+            void this.addFavoriteStop(String(attributes['stop_id']), String(attributes['name'] ?? ''));
+          }
         },
       ),
     );
     this.tools.attach({ mapEl, ...layers });
+  }
+
+  private async addFavoriteStop(stopId: string, name: string) {
+    if (this.favorites.hasStop(stopId)) {
+      this.tools.notice.set(`Stația ${name} e deja la favorite.`);
+      return;
+    }
+    const error = await this.favorites.addStop(stopId);
+    if (error) this.tools.error.set(error);
+    else this.tools.notice.set(`Stația ${name} a fost adăugată la favorite.`);
   }
 
   /** Colours vehicles like their routes once the routes layer is loaded (the popup reads the same map). */

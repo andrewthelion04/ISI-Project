@@ -33,3 +33,14 @@
   }
   <main class="content"><router-outlet /></main>
 </div>
+
+@if (proximity.alerts().length) {
+  <div class="toasts" role="status" aria-live="polite">
+    @for (alert of proximity.alerts(); track alert.id) {
+      <div class="toast">
+        <span>{{ alert.text }}</span>
+        <button type="button" (click)="proximity.dismiss(alert.id)" aria-label="Închide alerta">✕</button>
+      </div>
+    }
+  </div>
+}

@@ -19,8 +19,8 @@ Output (etl/output/):
                       every trip of the tracked routes; the backend uses it ONLY for punctuality
                       (delay = predicted - scheduled), never as a fallback for arrivals
 
---publish also copies routes.geojson and stops.geojson to frontend/public/data/, where Angular
-serves them at /data/.
+--publish also copies routes.geojson, stops.geojson and segments.geojson to frontend/public/data/,
+where Angular serves them at /data/ (segments give the frontend the stop order of each direction).
 
 GTFS files are large: everything is streamed row by row with the csv module
 (the zip archive is read directly, without extracting it to disk).
@@ -39,7 +39,7 @@ from pathlib import Path
 ETL_DIR = Path(__file__).resolve().parent
 OUT_DIR = ETL_DIR / "output"
 PUBLISH_DIR = ETL_DIR.parent / "frontend" / "public" / "data"
-OUTPUT_FILES = ("routes.geojson", "stops.geojson")  # published to the frontend
+OUTPUT_FILES = ("routes.geojson", "stops.geojson", "segments.geojson")  # published to the frontend
 EARTH_RADIUS_M = 6_371_008.8
 # A stop is matched on the shape at most this far (along the shape) after the previous stop, so a
 # line that passes the same place twice (e.g. the tram 1 ring) is not matched on the later pass.

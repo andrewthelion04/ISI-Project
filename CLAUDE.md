@@ -82,7 +82,7 @@ Principii de integrare (din curs):
 - scrie `etl/output/routes.geojson` și `stops.geojson` (properties simple, `routes` ca text);
 - scrie `etl/output/segments.geojson` (stație → stație pe shape-ul ales, după cea mai frecventă secvență de stații a curselor de pe shape; `length_m` Haversine) și `trips.csv` (`trip_id, route_id, direction_id`, toate cursele liniilor urmărite) și `stop_times.csv` (orarul static al acelor curse, doar pentru punctualitate);
 - segmentele cu o stație la peste 100 m de shape se sar, cu warning (tramvaiul 1, sensul 1: bucla de la capăt Romprim → Cimitirul Șerban Vodă nu e pe shape);
-- `--publish` copiază `routes.geojson` și `stops.geojson` în `frontend/public/data/`.
+- `--publish` copiază `routes.geojson`, `stops.geojson` și `segments.geojson` în `frontend/public/data/` (segmentele dau frontend-ului ordinea stațiilor pe sens, pentru alerta de apropiere).
 
 Backend-ul încarcă `routes`, `stops` și `segments` din aceste fișiere cu `flask load-static` (upsert pentru linii și stații; segmentele se înlocuiesc).
 
@@ -277,6 +277,8 @@ Implementare ArcGIS:
 - ordinea layerelor, de jos în sus: zonă pe jos, trasee, stații, rută pe jos, vehicule live;
 - limba SDK-ului ArcGIS e română (`intl.setLocale('ro')` în `map.ts`, înainte de crearea hărții);
 - apeluri backend: `HttpClient`, care trimite token-ul în antetul `Authorization`; paginile se restricționează după rol.
+- pagina Favorite (`pages/favorites/`): stațiile favorite cu sosirile live (reîmprospătate la 30 s), căutare de stație (fără diacritice) și liniile favorite, plus punctualitatea pe ore a liniilor favorite (tabel; 1 / 7 / 30 de zile); o stație se poate adăuga și din popup-ul ei de pe hartă („Adaugă la favorite”, vizibil doar logat). Favoritele sunt în `core/favorites.service.ts` (fără duplicate: backend-ul nu le blochează);
+- alerta „vehiculul e la 2 stații de tine” (`core/proximity.service.ts`, pornită din `App`, deci pe orice pagină): cât timp utilizatorul logat are stații favorite, un WebSocket propriu pe `/ws/vehicles` (același handshake ca StreamLayer) primește pozițiile; fiecare poziție e convertită din Web Mercator în WGS84, potrivită pe cel mai apropiat segment al sensului ei (`direction_id` din mesaj, ignorată la peste 100 m), iar dacă stația favorită e la 1–2 stații înainte apare o alertă în colțul ecranului (și notificare în browser, dacă e permisă); același vehicul nu se anunță din nou pentru aceeași stație 30 min. Datele statice (stații, trasee, ordinea stațiilor pe sens) vin din `/data/*.geojson` prin `core/static-data.service.ts`, fără ArcGIS.
 
 ## Ordinea de implementare și prioritățile
 
@@ -313,6 +315,7 @@ Făcut:
 - Rolul real din `GET /me` în `AuthService` (`authReady` cât timp Firebase și `/me` nu au răspuns; dacă `/me` eșuează, utilizatorul rămâne logat ca vizitator, cu un mesaj și „Reîncearcă”). `roleGuard` așteaptă `authReady`: neautentificat → `/login`, rol insuficient → hartă. Rolul apare lângă email. Branch `feature/real-role`.
 - Popup-ul stației cu sosiri live, filtrele după tip de vehicul și linie (trasee, stații, vehicule live) și „ajung la timp?” în panoul hărții (cu vehiculul de după, din `next_minutes`). Branch `feature/arrivals-filters`.
 - Pagina Dispecer, partea de viteze: harta vitezelor cu slider pe oră, filtru pe linie și sens, legenda claselor și topul segmentelor lente legat de hartă. Branch `feature/dispatcher-speeds`.
+- Pagina Favorite (stații cu sosiri live, linii, punctualitate pe ore), „Adaugă la favorite” în popup-ul stației și alerta „la 2 stații” pe toată aplicația. Branch `feature/favorites`.
 
 Testul StreamLayer cu lanțul real e făcut (Andu, 14 decembrie 2026): vehiculele apar și se mișcă pe hartă.
 
