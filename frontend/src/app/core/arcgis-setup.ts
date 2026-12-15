@@ -11,6 +11,16 @@ import { environment } from '../../environments/environment';
 // SDK texts (popup actions, widgets) in Romanian. Runs at module load, before any map is created.
 intl.setLocale('ro');
 
+// SDK widget styles (popup background, border, shadow; Calcite colours). Built as a separate bundle
+// (angular.json, "arcgis-light", inject: false) and linked only here, so it stays out of the initial load.
+if (!document.querySelector('link[data-arcgis-theme]')) {
+  const link = document.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = 'arcgis-light.css';
+  link.dataset['arcgisTheme'] = 'light';
+  document.head.append(link);
+}
+
 export const HAS_ARCGIS_KEY = !!environment.arcgisApiKey;
 if (HAS_ARCGIS_KEY) {
   esriConfig.apiKey = environment.arcgisApiKey;

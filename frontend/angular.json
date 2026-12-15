@@ -58,7 +58,12 @@
               }
             ],
             "styles": [
-              "src/styles.scss"
+              "src/styles.scss",
+              {
+                "input": "node_modules/@arcgis/core/assets/esri/themes/light/main.css",
+                "bundleName": "arcgis-light",
+                "inject": false
+              }
             ],
             "loader": {
               ".woff2": "file",
