@@ -8,11 +8,19 @@
   <span class="spacer"></span>
   @if (auth.user(); as user) {
     <span>{{ user.email }}</span>
-    <button (click)="auth.logout()">Ieșire</button>
-  } @else {
+    <span class="role">{{ auth.authReady() ? auth.role() : '…' }}</span>
+    <button (click)="logout()">Ieșire</button>
+  } @else if (auth.authReady()) {
     <a routerLink="/login">Autentificare</a>
   }
 </header>
+
+@if (auth.roleError(); as message) {
+  <div class="auth-notice" role="status">
+    <span>{{ message }}</span>
+    <button (click)="auth.retryRole()" [disabled]="!auth.authReady()">Reîncearcă</button>
+  </div>
+}
 
 <div class="alerts-band"><!-- TODO: alerte din /ws/alerts --></div>
 

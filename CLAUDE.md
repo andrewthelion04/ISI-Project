@@ -296,7 +296,7 @@ Implementare ArcGIS:
 
 ## Starea implementării
 
-Actualizată la 14 decembrie 2026 (Andu), 13 decembrie 2026 (Petrișor). Fiecare membru își actualizează partea lui. Aici stă doar starea curentă și ce urmează; ce s-a făcut în fiecare sesiune se scrie în `PROGRESS.md`.
+Actualizată la 14 decembrie 2026 (Andu), 15 decembrie 2026 (Petrișor). Fiecare membru își actualizează partea lui. Aici stă doar starea curentă și ce urmează; ce s-a făcut în fiecare sesiune se scrie în `PROGRESS.md`.
 
 ### Petrișor (hartă și interfață)
 
@@ -307,6 +307,7 @@ Făcut:
 - Fallback `AuthService` fără Firebase.
 - `StreamLayer` pentru vehicule live, verificat cu un server de test; fix-ul de handshake și Web Mercator din backend (`ws.py`, `realtime.py`) propus spre review lui Andu.
 - Panoul hărții: alegerea liniei (traseul și stațiile ei evidențiate), cea mai apropiată stație a liniei și ruta pe jos (ArcGIS Route, start din locația browserului sau ales pe hartă), zona de 5 / 10 minute pe jos (Service Area) din popup-ul stației. Verificat în Chrome headless cu serviciile ArcGIS reale. Branch `feature/route-service-area`.
+- Rolul real din `GET /me` în `AuthService` (`authReady` cât timp Firebase și `/me` nu au răspuns; dacă `/me` eșuează, utilizatorul rămâne logat ca vizitator, cu un mesaj și „Reîncearcă”). `roleGuard` așteaptă `authReady`: neautentificat → `/login`, rol insuficient → hartă. Rolul apare lângă email. Branch `feature/real-role`.
 
 Testul StreamLayer cu lanțul real e făcut (Andu, 14 decembrie 2026): vehiculele apar și se mișcă pe hartă.
 
@@ -314,7 +315,7 @@ Mai departe (scris de Andu după terminarea backend-ului; Petrișor actualizeaz�
 
 Întâi pornirea pe Windows, după „Pornire locală”: `.env` cu adresa Supabase, cheia ta Firebase și ETL-ul. Parola bazei și pe cele ale conturilor de test le primești de la Andu. Baza e comună, deci ai deja istoricul și contul de dispecer.
 
-Apoi rolul real în `AuthService`: după login (și la `onAuthStateChanged`), `GET /me` dă `role`, iar 401 înseamnă vizitator. Acum rolul e fix `calator`, deci paginile pe roluri nu se pot testa până nu e gata asta. Tot ca pas mic, popup-ul stației poate afișa sosirile din `/stops/{stop_id}/arrivals`: `minutes` (0 = „sosește”) când `live` e true, „fără date live” altfel; lista vine deja sortată.
+Rolul real vine acum din `GET /me` (vezi „Făcut”). Pas mic următor: popup-ul stației poate afișa sosirile din `/stops/{stop_id}/arrivals`: `minutes` (0 = „sosește”) când `live` e true, „fără date live” altfel; lista vine deja sortată.
 
 Partea cea mai importantă e pagina Dispecer, cu harta vitezelor (elementul distinctiv). Ea cere `/stats/segment-speeds?hour=H`, cu un slider pe oră. Fiecare segment are `geometry` în WGS84 (Polyline cu `spatialReference` 4326 într-un `GraphicsLayer`, reproiectat de SDK) și `avg_speed_kmh`, colorat roșu → verde (de exemplu ≤ 8, 8–15, ≥ 15 km/h). Lângă hartă stă topul segmentelor lente (`/stats/top-segments`), legat de hartă prin `segment_id`; opțional, un grafic cu viteza pe linie și oră din `/stats/route-speeds`. Restul paginii e simplu: punctualitatea pe linii (`/stats/punctuality`), formularul de alerte (`POST /alerts`) și comutatorul demo (`POST /demo`). Comutatorul trimite mereu `enabled` explicit, pentru că starea nu se poate citi, și golește vehiculele din StreamLayer la comutare.
 
