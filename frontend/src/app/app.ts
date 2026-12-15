@@ -1,11 +1,13 @@
-import { Component, inject } from '@angular/core';
-import { Router, RouterLink, RouterOutlet } from '@angular/router';
+import { Component, computed, inject } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
+import { filter, map } from 'rxjs';
 import { AuthService } from './core/auth.service';
 import { MapPanel } from './pages/map/map-panel';
 
 @Component({
   selector: 'app-root',
-  imports: [RouterOutlet, RouterLink, MapPanel],
+  imports: [RouterOutlet, RouterLink, RouterLinkActive, MapPanel],
   templateUrl: './app.html',
   styleUrl: './app.scss',
 })
@@ -13,6 +15,16 @@ export class App {
   protected auth = inject(AuthService);
   private router = inject(Router);
   // TODO: alerts band fed from /ws/alerts
+
+  private url = toSignal(
+    this.router.events.pipe(
+      filter((e) => e instanceof NavigationEnd),
+      map((e) => e.urlAfterRedirects),
+    ),
+    { initialValue: this.router.url },
+  );
+  /** The map side panel belongs to the map page; Favorite and Dispecer have their own panels. */
+  protected showMapPanel = computed(() => this.url().split(/[?#]/)[0] === '/');
 
   /** Back to the map: a role-restricted page would otherwise stay open (guards run only on navigation). */
   protected async logout() {

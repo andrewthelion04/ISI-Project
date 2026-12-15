@@ -1,12 +1,8 @@
 import { CUSTOM_ELEMENTS_SCHEMA, Component, OnDestroy, inject } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import '@arcgis/map-components/components/arcgis-map';
-import esriConfig from '@arcgis/core/config';
 import type { ResourceHandle } from '@arcgis/core/core/Handles';
 import * as reactiveUtils from '@arcgis/core/core/reactiveUtils';
-import * as intl from '@arcgis/core/intl';
-import FeatureLayer from '@arcgis/core/layers/FeatureLayer';
-import GeoJSONLayer from '@arcgis/core/layers/GeoJSONLayer';
 import GraphicsLayer from '@arcgis/core/layers/GraphicsLayer';
 import StreamLayer from '@arcgis/core/layers/StreamLayer';
 import PopupTemplate from '@arcgis/core/PopupTemplate';
@@ -18,23 +14,10 @@ import SimpleLineSymbol from '@arcgis/core/symbols/SimpleLineSymbol';
 import SimpleMarkerSymbol from '@arcgis/core/symbols/SimpleMarkerSymbol';
 import { environment } from '../../../environments/environment';
 import { ApiService, StopArrivals } from '../../core/api.service';
+import { BASEMAP, DataLayer, createRoutesLayer, createStopsLayer } from '../../core/arcgis-setup';
 import { formatArrival, formatLocalTime } from '../../core/format';
 import { MapContext, MapToolsService } from './map-tools.service';
 import { ROUTE_TYPE_STYLES } from './route-types';
-
-// SDK texts (popup actions, widgets) in Romanian. Runs at module load, before the map is created.
-intl.setLocale('ro');
-
-const HAS_ARCGIS_KEY = !!environment.arcgisApiKey;
-if (HAS_ARCGIS_KEY) {
-  esriConfig.apiKey = environment.arcgisApiKey;
-} else {
-  console.warn(
-    '[STB Live] arcgisApiKey is empty in src/environments/environment.ts. ' +
-      "Falling back to the OpenStreetMap basemap; 'arcgis/streets' and the ArcGIS services " +
-      '(Route, Service Area, Geocoding) need the key.',
-  );
-}
 
 function routesRenderer() {
   return new UniqueValueRenderer({
@@ -63,7 +46,7 @@ interface RouteInfo {
   routeType: number;
 }
 
-async function loadRouteInfo(layer: FeatureLayer | GeoJSONLayer): Promise<Map<string, RouteInfo>> {
+async function loadRouteInfo(layer: DataLayer): Promise<Map<string, RouteInfo>> {
   const { features } = await layer.queryFeatures({
     where: '1=1',
     outFields: ['route_id', 'short_name', 'route_type'],
@@ -181,11 +164,6 @@ function stopsPopup(loadArrivals: (stopId: string) => Promise<StopArrivals>) {
   });
 }
 
-/** Local GeoJSON copies, written to frontend/public/data/ by `gtfs_to_geojson.py --publish`. */
-function localDataUrl(file: string): string {
-  return new URL(`data/${file}`, document.baseURI).href;
-}
-
 @Component({
   selector: 'app-map',
   schemas: [CUSTOM_ELEMENTS_SCHEMA],
@@ -202,8 +180,7 @@ function localDataUrl(file: string): string {
   `,
 })
 export class MapPage implements OnDestroy {
-  // 'arcgis/streets' comes from the basemap styles service, which requires an API key.
-  protected basemap = HAS_ARCGIS_KEY ? 'arcgis/streets' : 'osm';
+  protected basemap = BASEMAP;
 
   private tools = inject(MapToolsService);
   private api = inject(ApiService);
@@ -220,16 +197,10 @@ export class MapPage implements OnDestroy {
     const map = mapEl.map!;
 
     // ArcGIS Online hosted layers when configured, otherwise the local GeoJSON from the ETL.
-    const routesProps = { title: 'Trasee', renderer: routesRenderer() };
-    const routesLayer = environment.routesLayerUrl
-      ? new FeatureLayer({ url: environment.routesLayerUrl, ...routesProps })
-      : new GeoJSONLayer({ url: localDataUrl('routes.geojson'), ...routesProps });
+    const routesLayer = createRoutesLayer({ title: 'Trasee', renderer: routesRenderer() });
 
     const loadArrivals = (stopId: string) => firstValueFrom(this.api.arrivals(stopId));
-    const stopsProps = { title: 'Stații', renderer: stopsRenderer(), popupTemplate: stopsPopup(loadArrivals) };
-    const stopsLayer = environment.stopsLayerUrl
-      ? new FeatureLayer({ url: environment.stopsLayerUrl, ...stopsProps })
-      : new GeoJSONLayer({ url: localDataUrl('stops.geojson'), ...stopsProps });
+    const stopsLayer = createStopsLayer({ title: 'Stații', renderer: stopsRenderer(), popupTemplate: stopsPopup(loadArrivals) });
 
     // Walking area under the routes and stops; walking route above them, under the live vehicles.
     const areaLayer = new GraphicsLayer({ title: 'Zonă pe jos', listMode: 'hide' });
@@ -295,7 +266,7 @@ export class MapPage implements OnDestroy {
   /** Colours vehicles like their routes once the routes layer is loaded (the popup reads the same map). */
   private async styleVehicles(
     vehiclesLayer: StreamLayer,
-    routesLayer: FeatureLayer | GeoJSONLayer,
+    routesLayer: DataLayer,
     routeInfo: Map<string, RouteInfo>,
   ) {
     try {
@@ -306,7 +277,7 @@ export class MapPage implements OnDestroy {
     }
   }
 
-  private async zoomToRoutes(mapEl: HTMLArcgisMapElement, layer: FeatureLayer | GeoJSONLayer) {
+  private async zoomToRoutes(mapEl: HTMLArcgisMapElement, layer: DataLayer) {
     try {
       await layer.load();
       const { extent } = await layer.queryExtent();

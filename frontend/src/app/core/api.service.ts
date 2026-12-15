@@ -30,6 +30,39 @@ export interface StopArrivals {
   arrivals: Arrival[];
 }
 
+export interface StopRef {
+  stop_id: string;
+  name: string;
+}
+
+/** A segment (stop -> next stop of one direction) with its average speed at one hour or over all hours. */
+export interface SegmentSpeed {
+  segment_id: number;
+  route_id: string;
+  short_name: string;
+  route_type: number;
+  direction_id: number;
+  sequence: number;
+  from_stop: StopRef;
+  to_stop: StopRef;
+  length_m: number;
+  avg_speed_kmh: number;
+  samples: number;
+  /** GeoJSON LineString in WGS84 (only in /stats/segment-speeds). */
+  geometry?: { type: 'LineString'; coordinates: number[][] };
+}
+
+export interface SegmentSpeeds {
+  hour: number;
+  segments: SegmentSpeed[];
+}
+
+export interface TopSegments {
+  hour: number | null;
+  min_samples: number;
+  segments: SegmentSpeed[];
+}
+
 @Injectable({ providedIn: 'root' })
 export class ApiService {
   private http = inject(HttpClient);
@@ -52,7 +85,14 @@ export class ApiService {
   }
 
   segmentSpeeds(hour: number) {
-    return this.http.get<any>(`${this.base}/stats/segment-speeds`, { params: { hour } });
+    return this.http.get<SegmentSpeeds>(`${this.base}/stats/segment-speeds`, { params: { hour } });
+  }
+
+  /** Slowest segments at one hour, or over all hours when hour is null. */
+  topSegments(hour: number | null, limit = 10) {
+    const params: Record<string, number> = { limit };
+    if (hour != null) params['hour'] = hour;
+    return this.http.get<TopSegments>(`${this.base}/stats/top-segments`, { params });
   }
 
   // TODO: remaining endpoints (punctuality, top-segments, alerts, demo)

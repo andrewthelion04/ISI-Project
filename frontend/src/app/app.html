@@ -1,9 +1,9 @@
 <header class="topbar">
   <a routerLink="/" class="brand">STB Live</a>
   <nav>
-    <a routerLink="/">Hartă</a>
-    @if (auth.role() !== 'vizitator') { <a routerLink="/favorite">Favorite</a> }
-    @if (auth.role() === 'dispecer') { <a routerLink="/dispecer">Dispecer</a> }
+    <a routerLink="/" routerLinkActive="active" [routerLinkActiveOptions]="{ exact: true }">Hartă</a>
+    @if (auth.role() !== 'vizitator') { <a routerLink="/favorite" routerLinkActive="active">Favorite</a> }
+    @if (auth.role() === 'dispecer') { <a routerLink="/dispecer" routerLinkActive="active">Dispecer</a> }
   </nav>
   <span class="spacer"></span>
   @if (auth.user(); as user) {
@@ -25,10 +25,11 @@
 <div class="alerts-band"><!-- TODO: alerte din /ws/alerts --></div>
 
 <div class="body">
-  <aside class="sidebar">
-    <!-- Deferred: the panel pulls in ArcGIS modules, which must stay out of the initial bundle. -->
-    @defer (on idle) { <app-map-panel /> }
-    <!-- TODO: filtre, liste, statistici -->
-  </aside>
+  @if (showMapPanel()) {
+    <aside class="sidebar">
+      <!-- Deferred: the panel pulls in ArcGIS modules, which must stay out of the initial bundle. -->
+      @defer (on idle) { <app-map-panel /> }
+    </aside>
+  }
   <main class="content"><router-outlet /></main>
 </div>

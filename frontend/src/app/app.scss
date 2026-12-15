@@ -1,6 +1,6 @@
 :host { display: flex; flex-direction: column; height: 100vh; }
 .topbar { display: flex; align-items: center; gap: 1rem; padding: .5rem 1rem; background: #1b3a5c; color: #fff;
-  a { color: inherit; text-decoration: none; } nav { display: flex; gap: .75rem; } }
+  a { color: inherit; text-decoration: none; } nav { display: flex; gap: .75rem; } nav a.active { border-bottom: 2px solid #fff; } }
 .brand { font-weight: 700; }
 .spacer { flex: 1; }
 .role { padding: .1rem .5rem; border-radius: 1rem; background: rgba(255, 255, 255, .18); font-size: .85em; }

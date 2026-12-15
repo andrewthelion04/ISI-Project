@@ -252,7 +252,7 @@ Protocolul `/ws/vehicles`, verificat în sursa `@arcgis/core` 5.2.13 (`layers/gr
 
 ## Frontend (Angular + ArcGIS)
 
-Layout: bară sus (meniu după rol, autentificare), panou lateral stânga (filtre, liste, statistici), hartă pe restul ecranului, bandă de alerte sub bara de sus.
+Layout: bară sus (meniu după rol, autentificare), panou lateral stânga (filtre, liste, statistici), hartă pe restul ecranului, bandă de alerte sub bara de sus. Panoul lateral din `app.html` aparține paginii Hartă; Dispecer și Favorite își au panoul lor în pagină.
 
 Pagini:
 - **Hartă** (toți): linii, stații, vehicule live, filtre după linie și tip de vehicul.
@@ -268,7 +268,8 @@ Implementare ArcGIS:
 - popup stație: `PopupTemplate`, cu liniile stației și sosirile din `/stops/{stop_id}/arrivals` (citite la deschiderea popup-ului; „sosește” pentru 0 min, „fără date live” pentru liniile fără estimare);
 - filtre (panoul hărții): tip de vehicul (căsuțe, ascund traseele cu `definitionExpression` pe `route_type`, stațiile fără nicio linie vizibilă și vehiculele, cu `FeatureFilter` pe layer view-ul StreamLayer, pe client); linia aleasă lasă pe hartă doar vehiculele ei;
 - „ajung la timp?”: după ruta pe jos până la cea mai apropiată stație a liniei, panoul compară timpul de mers cu `next_minutes` ale liniei în acea stație și spune dacă prinzi primul vehicul sau pe cel de după („la limită” sub 1 min de rezervă); „Actualizează sosirea” cere doar backend-ul nostru, fără credite ArcGIS;
-- harta vitezelor: `GraphicsLayer` construit din `segments.geometry` + `segment_speeds`;
+- harta vitezelor (`pages/dispatcher/`): `GraphicsLayer` construit din `/stats/segment-speeds?hour=H` (`geometry` WGS84, reproiectată de SDK), cu traseele în gri dedesubt; trei clase (`speed-classes.ts`): lent ≤ 8, mediu 8–15, rapid ≥ 15 km/h, culori de status (roșu / galben / verde), mai groase pentru clasele lente și cu contur închis (galbenul are contrast slab pe basemap), legendă cu etichete și număr de segmente; slider pe ora locală (implicit ora curentă), filtru pe linie și sens (sensurile se suprapun, cel mai lent e desenat deasupra); topul segmentelor lente (`/stats/top-segments`, ora aleasă sau toate orele) e legat de hartă prin `segment_id` (click → evidențiere, zoom, popup);
+- setarea ArcGIS comună (cheia, limba `ro`, basemap-ul, sursa layerelor de trasee și stații) e în `core/arcgis-setup.ts`, importată doar din paginile încărcate lazy;
 - ruta pe jos până la cea mai apropiată stație: `@arcgis/core/rest/route` + API-ul Geolocation al browserului;
 - zona acoperită pe jos în 5/10 minute și zonele slab deservite: `@arcgis/core/rest/serviceArea`;
 - mersul pe jos (rută și zonă) e în `core/walking.service.ts` (`WalkingService`), serviciu comun refolosit și de planificatorul A → B; travel mode-ul „Walking Time” se ia din `supportedTravelModes` (descrierea serviciului, cerută o singură dată), nu se scrie de mână; serviciile ArcGIS se apelează doar la o acțiune explicită a utilizatorului (consumă credite);
@@ -311,6 +312,7 @@ Făcut:
 - Panoul hărții: alegerea liniei (traseul și stațiile ei evidențiate), cea mai apropiată stație a liniei și ruta pe jos (ArcGIS Route, start din locația browserului sau ales pe hartă), zona de 5 / 10 minute pe jos (Service Area) din popup-ul stației. Verificat în Chrome headless cu serviciile ArcGIS reale. Branch `feature/route-service-area`.
 - Rolul real din `GET /me` în `AuthService` (`authReady` cât timp Firebase și `/me` nu au răspuns; dacă `/me` eșuează, utilizatorul rămâne logat ca vizitator, cu un mesaj și „Reîncearcă”). `roleGuard` așteaptă `authReady`: neautentificat → `/login`, rol insuficient → hartă. Rolul apare lângă email. Branch `feature/real-role`.
 - Popup-ul stației cu sosiri live, filtrele după tip de vehicul și linie (trasee, stații, vehicule live) și „ajung la timp?” în panoul hărții (cu vehiculul de după, din `next_minutes`). Branch `feature/arrivals-filters`.
+- Pagina Dispecer, partea de viteze: harta vitezelor cu slider pe oră, filtru pe linie și sens, legenda claselor și topul segmentelor lente legat de hartă. Branch `feature/dispatcher-speeds`.
 
 Testul StreamLayer cu lanțul real e făcut (Andu, 14 decembrie 2026): vehiculele apar și se mișcă pe hartă.
 

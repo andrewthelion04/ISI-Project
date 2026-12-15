@@ -16,16 +16,11 @@ import { firstValueFrom } from 'rxjs';
 import { ApiService } from '../../core/api.service';
 import { LonLat, haversineMeters } from '../../core/geo';
 import { WalkingError, WalkingService } from '../../core/walking.service';
-import { ROUTE_TYPE_STYLES, routeTypeStyle } from './route-types';
+import { LineOption, ROUTE_TYPE_STYLES, loadLines } from './route-types';
+
+export type { LineOption } from './route-types';
 
 type DataLayer = FeatureLayer | GeoJSONLayer;
-
-export interface LineOption {
-  routeId: string;
-  shortName: string;
-  routeType: number;
-  label: string;
-}
 
 interface StopRecord {
   objectId: number;
@@ -484,29 +479,6 @@ export class MapToolsService {
       });
     return this.stops;
   }
-}
-
-/** Distinct lines of the routes layer (one feature per direction), sorted by vehicle type, then number. */
-async function loadLines(routesLayer: DataLayer): Promise<LineOption[]> {
-  const { features } = await routesLayer.queryFeatures({
-    where: '1=1',
-    outFields: ['route_id', 'short_name', 'route_type'],
-    returnGeometry: false,
-  });
-  const byId = new Map<string, LineOption>();
-  for (const { attributes: a } of features) {
-    const routeId = String(a['route_id']);
-    const shortName = String(a['short_name']);
-    const routeType = Number(a['route_type']);
-    byId.set(routeId, { routeId, shortName, routeType, label: `${routeTypeStyle(routeType)?.label ?? 'Linia'} ${shortName}` });
-  }
-  const typeOrder = (t: number) => {
-    const i = ROUTE_TYPE_STYLES.findIndex((s) => s.value === t);
-    return i < 0 ? ROUTE_TYPE_STYLES.length : i;
-  };
-  return [...byId.values()].sort(
-    (a, b) => typeOrder(a.routeType) - typeOrder(b.routeType) || a.shortName.localeCompare(b.shortName, 'ro', { numeric: true }),
-  );
 }
 
 function browserLocation(): Promise<LonLat> {
