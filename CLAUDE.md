@@ -279,6 +279,8 @@ Implementare ArcGIS:
 - apeluri backend: `HttpClient`, care trimite token-ul în antetul `Authorization`; paginile se restricționează după rol.
 - pagina Favorite (`pages/favorites/`): stațiile favorite cu sosirile live (reîmprospătate la 30 s), căutare de stație (fără diacritice) și liniile favorite, plus punctualitatea pe ore a liniilor favorite (tabel; 1 / 7 / 30 de zile); o stație se poate adăuga și din popup-ul ei de pe hartă („Adaugă la favorite”, vizibil doar logat). Favoritele sunt în `core/favorites.service.ts` (fără duplicate: backend-ul nu le blochează);
 - alerta „vehiculul e la 2 stații de tine” (`core/proximity.service.ts`, pornită din `App`, deci pe orice pagină): cât timp utilizatorul logat are stații favorite, un WebSocket propriu pe `/ws/vehicles` (același handshake ca StreamLayer) primește pozițiile; fiecare poziție e convertită din Web Mercator în WGS84, potrivită pe cel mai apropiat segment al sensului ei (`direction_id` din mesaj, ignorată la peste 100 m), iar dacă stația favorită e la 1–2 stații înainte apare o alertă în colțul ecranului (și notificare în browser, dacă e permisă); același vehicul nu se anunță din nou pentru aceeași stație 30 min. Datele statice (stații, trasee, ordinea stațiilor pe sens) vin din `/data/*.geojson` prin `core/static-data.service.ts`, fără ArcGIS.
+- banda de alerte (`alerts-band.ts`, `core/alerts.service.ts`): WebSocket simplu pe `${wsUrl}/alerts`, pentru toți (și vizitatori), cu reconectare automată; cele mai noi 2 alerte, restul la „Încă …”, textul TPBI după primul rând la „Detalii”, închidere per alertă; pornește goală (vezi „De decis împreună”, `GET /alerts`);
+- pagina Dispecer, în panoul ei, sub viteze: punctualitatea pe linii (`/stats/punctuality`, tabel, 1 / 7 / 30 de zile), formularul de alerte (`POST /alerts`, linie opțională) și comutatorul demo (`POST /demo` cu `enabled` explicit; starea nu se poate citi, deci la deschiderea paginii nu e selectat nimic). Harta cu StreamLayer e pe altă pagină, deci la comutare nu există un layer de golit: o hartă deschisă după comutare pornește goală, iar într-o hartă deja deschisă (alt tab, alt utilizator) vehiculele vechi dispar după `ageReceived` = 5 min.
 
 ## Ordinea de implementare și prioritățile
 
@@ -316,6 +318,7 @@ Făcut:
 - Popup-ul stației cu sosiri live, filtrele după tip de vehicul și linie (trasee, stații, vehicule live) și „ajung la timp?” în panoul hărții (cu vehiculul de după, din `next_minutes`). Branch `feature/arrivals-filters`.
 - Pagina Dispecer, partea de viteze: harta vitezelor cu slider pe oră, filtru pe linie și sens, legenda claselor și topul segmentelor lente legat de hartă. Branch `feature/dispatcher-speeds`.
 - Pagina Favorite (stații cu sosiri live, linii, punctualitate pe ore), „Adaugă la favorite” în popup-ul stației și alerta „la 2 stații” pe toată aplicația. Branch `feature/favorites`.
+- Banda de alerte (`/ws/alerts`), iar pe pagina Dispecer punctualitatea pe linii, formularul de alerte și comutatorul demo. Branch `feature/alerts-demo`.
 
 Testul StreamLayer cu lanțul real e făcut (Andu, 14 decembrie 2026): vehiculele apar și se mișcă pe hartă.
 
@@ -327,7 +330,7 @@ Rolul real vine acum din `GET /me`, iar popup-ul stației, filtrele și „ajung
 
 Partea cea mai importantă e pagina Dispecer, cu harta vitezelor (elementul distinctiv). Ea cere `/stats/segment-speeds?hour=H`, cu un slider pe oră. Fiecare segment are `geometry` în WGS84 (Polyline cu `spatialReference` 4326 într-un `GraphicsLayer`, reproiectat de SDK) și `avg_speed_kmh`, colorat roșu → verde (de exemplu ≤ 8, 8–15, ≥ 15 km/h). Lângă hartă stă topul segmentelor lente (`/stats/top-segments`), legat de hartă prin `segment_id`; opțional, un grafic cu viteza pe linie și oră din `/stats/route-speeds`. Restul paginii e simplu: punctualitatea pe linii (`/stats/punctuality`), formularul de alerte (`POST /alerts`) și comutatorul demo (`POST /demo`). Comutatorul trimite mereu `enabled` explicit, pentru că starea nu se poate citi, și golește vehiculele din StreamLayer la comutare.
 
-Pentru călător rămân favoritele (`/favorites`, cu punctualitatea pe ore a liniilor favorite din `/routes/{route_id}/punctuality`) și alerta „vehiculul e la 2 stații de tine”, calculată în frontend. Pentru ea, adaugă `direction_id` în `fields` ale StreamLayer (vine acum completat); ordinea stațiilor pe sens e în `etl/output/segments.geojson` (`sequence`). La final, banda de alerte (WebSocket simplu, nu StreamLayer, pe `${wsUrl}/alerts`) și zonele slab deservite.
+Favoritele, punctualitatea, alerta „la 2 stații”, banda de alerte, formularul de alerte și comutatorul demo sunt făcute (vezi „Făcut”). Rămân zonele slab deservite.
 
 Erorile backend-ului au corp `{ error, status, message }`: 401 = fără login sau token expirat, 403 = rol insuficient, 503 = backend fără cheie Firebase. Mesajele 400/404 sunt în română și se pot afișa direct.
 

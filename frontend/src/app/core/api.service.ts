@@ -84,6 +84,29 @@ export interface RoutePunctuality {
   hours: HourPunctuality[];
 }
 
+export interface LinePunctuality {
+  route_id: string;
+  short_name: string;
+  avg_delay_s: number;
+  on_time_pct: number;
+  samples: number;
+}
+
+export interface NetworkPunctuality {
+  days: number;
+  on_time_window_s: [number, number];
+  routes: LinePunctuality[];
+}
+
+/** A service alert, as sent on /ws/alerts and returned by POST /alerts. */
+export interface ServiceAlert {
+  id: number;
+  route_id: string | null;
+  message: string;
+  source: 'dispecer' | 'tpbi';
+  created_at: string;
+}
+
 @Injectable({ providedIn: 'root' })
 export class ApiService {
   private http = inject(HttpClient);
@@ -128,7 +151,18 @@ export class ApiService {
     return this.http.get<TopSegments>(`${this.base}/stats/top-segments`, { params });
   }
 
-  // TODO: remaining endpoints (punctuality, top-segments, alerts, demo)
+  networkPunctuality(days = 7) {
+    return this.http.get<NetworkPunctuality>(`${this.base}/stats/punctuality`, { params: { days } });
+  }
+
+  createAlert(message: string, routeId: string | null) {
+    return this.http.post<ServiceAlert>(`${this.base}/alerts`, routeId ? { message, route_id: routeId } : { message });
+  }
+
+  /** Always explicit: the current mode cannot be read from the backend. */
+  setDemo(enabled: boolean) {
+    return this.http.post<{ demo: boolean }>(`${this.base}/demo`, { enabled });
+  }
 }
 
 /**

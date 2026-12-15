@@ -2,13 +2,14 @@ import { Component, computed, inject } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { filter, map } from 'rxjs';
+import { AlertsBand } from './alerts-band';
 import { AuthService } from './core/auth.service';
 import { ProximityService } from './core/proximity.service';
 import { MapPanel } from './pages/map/map-panel';
 
 @Component({
   selector: 'app-root',
-  imports: [RouterOutlet, RouterLink, RouterLinkActive, MapPanel],
+  imports: [RouterOutlet, RouterLink, RouterLinkActive, MapPanel, AlertsBand],
   templateUrl: './app.html',
   styleUrl: './app.scss',
 })
@@ -17,7 +18,6 @@ export class App {
   /** Runs app-wide: the proximity alert works on every page while the app is open. */
   protected proximity = inject(ProximityService);
   private router = inject(Router);
-  // TODO: alerts band fed from /ws/alerts
 
   private url = toSignal(
     this.router.events.pipe(

@@ -6,6 +6,9 @@ import { firstValueFrom } from 'rxjs';
 import { ApiService, SegmentSpeed, apiErrorMessage } from '../../core/api.service';
 import { BASEMAP, DataLayer, createRoutesLayer } from '../../core/arcgis-setup';
 import { LineOption, loadLines } from '../map/route-types';
+import { AlertForm } from './alert-form';
+import { DemoToggle } from './demo-toggle';
+import { PunctualityStats } from './punctuality-stats';
 import { SPEED_CLASSES, currentLocalHour, hourRange, speedClass } from './speed-classes';
 import { Headsigns, SpeedMapLayers } from './speed-map';
 
@@ -16,11 +19,13 @@ interface DirectionOption {
 
 /**
  * Dispatcher page: the speed map (segments coloured by average speed at one local hour, from
- * /stats/segment-speeds, never from raw positions) and the slowest segments (/stats/top-segments).
+ * /stats/segment-speeds, never from raw positions), the slowest segments (/stats/top-segments),
+ * punctuality per line, the alert form and the demo switch.
  * The backend checks the dispecer role on every call; the route guard only hides the page.
  */
 @Component({
   selector: 'app-dispatcher',
+  imports: [PunctualityStats, AlertForm, DemoToggle],
   schemas: [CUSTOM_ELEMENTS_SCHEMA],
   template: `
     <aside class="panel">
@@ -119,6 +124,10 @@ interface DirectionOption {
           <p class="hint">{{ focusNote() }}</p>
         }
       </section>
+
+      <section><app-punctuality-stats /></section>
+      <section><app-alert-form [lines]="lines()" /></section>
+      <section><app-demo-toggle /></section>
     </aside>
 
     <arcgis-map [basemap]="basemap" [center]="[26.1025, 44.4268]" zoom="12" (arcgisViewReadyChange)="onViewReady($event)"></arcgis-map>

@@ -5,8 +5,6 @@
 .spacer { flex: 1; }
 .role { padding: .1rem .5rem; border-radius: 1rem; background: rgba(255, 255, 255, .18); font-size: .85em; }
 .auth-notice { display: flex; align-items: center; gap: 1rem; padding: .35rem 1rem; background: #f8d7da; color: #58151c; }
-.alerts-band:empty { display: none; }
-.alerts-band { background: #fff3cd; padding: .25rem 1rem; }
 .body { flex: 1; display: flex; min-height: 0; }
 .sidebar { width: 300px; border-right: 1px solid #ddd; overflow-y: auto; }
 .content { flex: 1; min-width: 0; }
