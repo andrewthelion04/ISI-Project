@@ -1,14 +1,19 @@
-import { Injectable, inject, signal } from '@angular/core';
+import { Injectable, computed, inject, signal } from '@angular/core';
+import type { HttpErrorResponse } from '@angular/common/http';
 import Graphic from '@arcgis/core/Graphic';
 import Point from '@arcgis/core/geometry/Point';
 import type FeatureLayer from '@arcgis/core/layers/FeatureLayer';
 import type GeoJSONLayer from '@arcgis/core/layers/GeoJSONLayer';
 import type GraphicsLayer from '@arcgis/core/layers/GraphicsLayer';
+import type StreamLayer from '@arcgis/core/layers/StreamLayer';
+import type StreamLayerView from '@arcgis/core/views/layers/StreamLayerView';
 import FeatureEffect from '@arcgis/core/layers/support/FeatureEffect';
 import FeatureFilter from '@arcgis/core/layers/support/FeatureFilter';
 import SimpleFillSymbol from '@arcgis/core/symbols/SimpleFillSymbol';
 import SimpleLineSymbol from '@arcgis/core/symbols/SimpleLineSymbol';
 import SimpleMarkerSymbol from '@arcgis/core/symbols/SimpleMarkerSymbol';
+import { firstValueFrom } from 'rxjs';
+import { ApiService } from '../../core/api.service';
 import { LonLat, haversineMeters } from '../../core/geo';
 import { WalkingError, WalkingService } from '../../core/walking.service';
 import { ROUTE_TYPE_STYLES, routeTypeStyle } from './route-types';
@@ -24,6 +29,7 @@ export interface LineOption {
 
 interface StopRecord {
   objectId: number;
+  stopId: string;
   name: string;
   /** Line short names that stop here, from the `routes` text field ("69, 97"). */
   lines: string[];
@@ -31,6 +37,7 @@ interface StopRecord {
 }
 
 export interface WalkResult {
+  stopId: string;
   stopName: string;
   stopLines: string;
   minutes: number;
@@ -44,7 +51,21 @@ export interface MapContext {
   stopsLayer: DataLayer;
   walkLayer: GraphicsLayer;
   areaLayer: GraphicsLayer;
+  vehiclesLayer: StreamLayer;
 }
+
+/**
+ * "Ajung la timp?": the walking time to the stop against the next vehicles of the chosen line.
+ * `catchIndex` = first vehicle you can still catch (null: none of the known ones).
+ */
+export type CatchInfo =
+  | { state: 'loading' }
+  | { state: 'error'; message: string }
+  | { state: 'no-live'; line: string }
+  | { state: 'ok'; line: string; walkMinutes: number; nextMinutes: number[]; catchIndex: number | null; checkedAt: Date };
+
+/** Below this margin (minutes between your arrival at the stop and the vehicle's) the catch is "la limită". */
+export const CATCH_TIGHT_MIN = 1;
 
 /** A start point further than this from every stop of the line is "far from our lines". */
 const MAX_START_DISTANCE_M = 5000;
@@ -75,6 +96,7 @@ const walkLineSymbol = new SimpleLineSymbol({ color: '#7C3AED', width: 4, style:
 @Injectable({ providedIn: 'root' })
 export class MapToolsService {
   private walking = inject(WalkingService);
+  private api = inject(ApiService);
 
   readonly ready = signal(false);
   readonly lines = signal<LineOption[]>([]);
@@ -87,16 +109,31 @@ export class MapToolsService {
   readonly area = signal<{ stopName: string } | null>(null);
   /** True while a start point picked on the map replaces the browser location. */
   readonly hasPickedStart = signal(false);
+  readonly catchInfo = signal<CatchInfo | null>(null);
+  /** route_type values shown on the map (filter "Tip de vehicul"); all of them at start. */
+  readonly visibleTypes = signal<ReadonlySet<number>>(new Set(ROUTE_TYPE_STYLES.map((s) => s.value)));
+  /** Lines offered in the line picker: only those of the visible vehicle types. */
+  readonly visibleLines = computed(() => this.lines().filter((l) => this.visibleTypes().has(l.routeType)));
 
   private ctx: MapContext | null = null;
   private stops: StopRecord[] | null = null;
   private pickedStart: LonLat | null = null;
+  private vehiclesView: StreamLayerView | null = null;
 
   async attach(ctx: MapContext) {
     this.ctx = ctx;
     this.ready.set(true);
+    ctx.mapEl.view
+      .whenLayerView(ctx.vehiclesLayer)
+      .then((view) => {
+        if (this.ctx !== ctx) return;
+        this.vehiclesView = view as StreamLayerView;
+        this.applyFilters();
+      })
+      .catch((err) => console.warn('[STB Live] Live vehicles layer view not available:', err));
     try {
       this.lines.set(await loadLines(ctx.routesLayer));
+      this.applyFilters();
     } catch (err) {
       console.warn('[STB Live] Could not read the lines from the routes layer:', err);
       this.error.set('Nu am putut citi liniile din layer-ul de trasee.');
@@ -105,6 +142,7 @@ export class MapToolsService {
 
   detach() {
     this.ctx = null;
+    this.vehiclesView = null;
     this.stops = null;
     this.pickedStart = null;
     this.hasPickedStart.set(false);
@@ -117,6 +155,22 @@ export class MapToolsService {
     this.notice.set(null);
     this.walk.set(null);
     this.area.set(null);
+    this.catchInfo.set(null);
+    this.visibleTypes.set(new Set(ROUTE_TYPE_STYLES.map((s) => s.value)));
+  }
+
+  /** Filter "Tip de vehicul": shows or hides the lines, stops and live vehicles of one route_type. */
+  toggleType(routeType: number, visible: boolean) {
+    const types = new Set(this.visibleTypes());
+    if (visible) types.add(routeType);
+    else types.delete(routeType);
+    this.visibleTypes.set(types);
+    const selected = this.selectedLine();
+    if (selected && !types.has(selected.routeType)) {
+      void this.selectLine(null); // also re-applies the filters
+    } else {
+      this.applyFilters();
+    }
   }
 
   selectedLine(): LineOption | null {
@@ -130,6 +184,7 @@ export class MapToolsService {
     this.selectedRouteId.set(routeId);
     this.clearRouteKeepingStart();
     this.error.set(null);
+    this.applyFilters();
     const line = this.selectedLine();
     if (!line) {
       ctx.routesLayer.featureEffect = null;
@@ -216,6 +271,7 @@ export class MapToolsService {
   clearRoute() {
     this.ctx?.walkLayer.removeAll();
     this.walk.set(null);
+    this.catchInfo.set(null);
     this.pickedStart = null;
     this.hasPickedStart.set(false);
     this.notice.set(null);
@@ -226,6 +282,7 @@ export class MapToolsService {
     const walkLayer = this.ctx?.walkLayer;
     walkLayer?.graphics.filter((g) => g.attributes?.['kind'] !== 'start').forEach((g) => walkLayer.remove(g));
     this.walk.set(null);
+    this.catchInfo.set(null);
   }
 
   /** Popup action on a stop: 5 / 10 minute walking area. A new area replaces the old one. */
@@ -275,6 +332,7 @@ export class MapToolsService {
     if (!ctx || !line) return;
     ctx.walkLayer.removeAll();
     this.walk.set(null);
+    this.catchInfo.set(null);
     try {
       const lineStops = (await this.loadStops()).filter((s) => s.lines.includes(line.shortName));
       if (!lineStops.length) throw new WalkingError(`Nicio stație găsită pentru linia ${line.label}.`);
@@ -295,6 +353,7 @@ export class MapToolsService {
       const route = await this.walking.route(start, nearest.stop.position);
       ctx.walkLayer.graphics.add(new Graphic({ geometry: route.geometry, symbol: walkLineSymbol }), 0); // under markers
       this.walk.set({
+        stopId: nearest.stop.stopId,
         stopName: nearest.stop.name,
         stopLines: nearest.stop.lines.join(', '),
         minutes: route.minutes,
@@ -302,11 +361,90 @@ export class MapToolsService {
         startSource,
       });
       this.busy.set(null); // the result is shown; the zoom below is only animation
+      void this.refreshCatch();
       if (route.geometry.extent) await ctx.mapEl.goTo(route.geometry.extent.expand(1.6));
     } catch (err) {
       this.error.set(messageOf(err));
     } finally {
       this.busy.set(null);
+    }
+  }
+
+  /**
+   * "Ajung la timp?" for the current walking result: asks our backend (no ArcGIS call, no credits)
+   * for the next vehicles of the chosen line at the target stop.
+   */
+  async refreshCatch() {
+    const walk = this.walk();
+    const line = this.selectedLine();
+    if (!walk || !line) return;
+    this.catchInfo.set({ state: 'loading' });
+    try {
+      const { arrivals } = await firstValueFrom(this.api.arrivals(walk.stopId));
+      if (this.walk() !== walk) return; // the route changed meanwhile
+      const arrival = arrivals.find((a) => a.route_id === line.routeId);
+      const nextMinutes = arrival?.live ? arrival.next_minutes : [];
+      if (!nextMinutes.length) {
+        this.catchInfo.set({ state: 'no-live', line: line.shortName });
+        return;
+      }
+      const index = nextMinutes.findIndex((m) => m >= walk.minutes);
+      this.catchInfo.set({
+        state: 'ok',
+        line: line.shortName,
+        walkMinutes: walk.minutes,
+        nextMinutes,
+        catchIndex: index < 0 ? null : index,
+        checkedAt: new Date(),
+      });
+    } catch (err) {
+      if (this.walk() !== walk) return;
+      const offline = (err as HttpErrorResponse)?.status === 0;
+      this.catchInfo.set({
+        state: 'error',
+        message: offline ? 'Sosirile nu sunt disponibile: serverul STB Live nu răspunde.' : 'Sosirile nu au putut fi citite.',
+      });
+    }
+  }
+
+  /**
+   * Applies the vehicle-type filter and the chosen line: routes and stops by type (definitionExpression),
+   * live vehicles by route_id on the layer view (client side; the stream itself is not filtered).
+   */
+  private applyFilters() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const types = this.visibleTypes();
+    const allTypes = ROUTE_TYPE_STYLES.every((s) => types.has(s.value));
+    ctx.routesLayer.definitionExpression = allTypes ? '' : types.size ? `route_type IN (${[...types].join(',')})` : '1=0';
+
+    const visibleRouteIds = this.visibleLines().map((l) => l.routeId);
+    const selected = this.selectedLine();
+    const vehicleRouteIds = selected ? [selected.routeId] : visibleRouteIds;
+    if (this.vehiclesView) {
+      this.vehiclesView.filter =
+        allTypes && !selected
+          ? null
+          : new FeatureFilter({ where: vehicleRouteIds.length ? `route_id IN (${vehicleRouteIds.map(sqlString).join(',')})` : '1=0' });
+    }
+    void this.filterStops(allTypes);
+  }
+
+  /** Stops have no route_type: a stop stays visible if any of its lines is of a visible type. */
+  private async filterStops(allTypes: boolean) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    if (allTypes) {
+      ctx.stopsLayer.definitionExpression = '';
+      return;
+    }
+    try {
+      const visible = new Set(this.visibleLines().map((l) => l.shortName));
+      const ids = (await this.loadStops()).filter((s) => s.lines.some((l) => visible.has(l))).map((s) => s.objectId);
+      if (this.ctx !== ctx) return;
+      ctx.stopsLayer.definitionExpression = ids.length ? `${ctx.stopsLayer.objectIdField} IN (${ids.join(',')})` : '1=0';
+    } catch (err) {
+      console.warn('[STB Live] Could not filter the stops:', err);
     }
   }
 
@@ -325,7 +463,7 @@ export class MapToolsService {
     const oidField = layer.objectIdField;
     const { features } = await layer.queryFeatures({
       where: '1=1',
-      outFields: [oidField, 'name', 'routes'],
+      outFields: [oidField, 'stop_id', 'name', 'routes'],
       returnGeometry: true,
       outSpatialReference: { wkid: 4326 },
     });
@@ -335,6 +473,7 @@ export class MapToolsService {
         const p = f.geometry as Point;
         return {
           objectId: Number(f.attributes[oidField]),
+          stopId: String(f.attributes['stop_id'] ?? ''),
           name: String(f.attributes['name'] ?? ''),
           lines: String(f.attributes['routes'] ?? '')
             .split(',')
@@ -389,6 +528,10 @@ function browserLocation(): Promise<LonLat> {
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 },
     );
   });
+}
+
+function sqlString(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`;
 }
 
 function toPoint({ lon, lat }: LonLat): Point {

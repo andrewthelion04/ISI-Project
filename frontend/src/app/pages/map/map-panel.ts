@@ -1,11 +1,30 @@
 import { Component, inject } from '@angular/core';
-import { AREA_BREAKS_MIN, AREA_COLORS, MapToolsService } from './map-tools.service';
+import { formatLocalTime, formatMinutes } from '../../core/format';
+import { AREA_BREAKS_MIN, AREA_COLORS, CATCH_TIGHT_MIN, MapToolsService } from './map-tools.service';
+import { ROUTE_TYPE_STYLES } from './route-types';
 
-/** Side panel of the map page: line choice, walking route to the nearest stop, walking area legend. */
+/**
+ * Side panel of the map page: vehicle-type filter, line choice, walking route to the nearest stop
+ * with "ajung la timp?", walking area legend.
+ */
 @Component({
   selector: 'app-map-panel',
   template: `
     @if (tools.ready()) {
+      <section>
+        <h2>Tip de vehicul</h2>
+        @for (type of types; track type.value) {
+          <label class="check">
+            <input
+              type="checkbox"
+              [checked]="tools.visibleTypes().has(type.value)"
+              (change)="tools.toggleType(type.value, $any($event.target).checked)"
+            />
+            <span class="line-swatch" [style.background]="type.color"></span>{{ type.label }}
+          </label>
+        }
+      </section>
+
       <section>
         <h2>Alege linia</h2>
         <select
@@ -14,10 +33,13 @@ import { AREA_BREAKS_MIN, AREA_COLORS, MapToolsService } from './map-tools.servi
           (change)="tools.selectLine($any($event.target).value || null)"
         >
           <option value="">Toate liniile</option>
-          @for (line of tools.lines(); track line.routeId) {
+          @for (line of tools.visibleLines(); track line.routeId) {
             <option [value]="line.routeId">{{ line.label }}</option>
           }
         </select>
+        @if (tools.selectedRouteId()) {
+          <p class="hint">Pe hartă se văd doar vehiculele acestei linii.</p>
+        }
       </section>
 
       <section>
@@ -47,6 +69,31 @@ import { AREA_BREAKS_MIN, AREA_COLORS, MapToolsService } from './map-tools.servi
             <dt>Start</dt>
             <dd>{{ walk.startSource === 'gps' ? 'locația ta' : 'punct ales pe hartă' }}</dd>
           </dl>
+          @switch (catchInfo()?.state) {
+            @case ('loading') {
+              <p class="status">Se verifică sosirile…</p>
+            }
+            @case ('error') {
+              <p class="error">{{ $any(catchInfo()).message }}</p>
+            }
+            @case ('no-live') {
+              <p class="catch">Pentru linia <b>{{ $any(catchInfo()).line }}</b> nu există acum estimări live în această stație.</p>
+            }
+            @case ('ok') {
+              <p class="catch" [class.missed]="catchVerdict() === 'missed'" [class.tight]="catchVerdict() === 'tight'">
+                {{ catchText() }}
+              </p>
+            }
+          }
+          @if (catchInfo(); as info) {
+            @if (info.state !== 'loading') {
+              <button type="button" (click)="tools.refreshCatch()">Actualizează sosirea</button>
+              <p class="hint">
+                Sosirile sunt pentru stația aleasă; dacă mergi în sens opus, stația ta e pe celălalt trotuar.
+                @if (info.state === 'ok') { Verificat la {{ time(info.checkedAt) }}. }
+              </p>
+            }
+          }
         }
         @if (tools.hasPickedStart() && !tools.walk()) {
           <p class="hint">Startul e punctul ales pe hartă. „Șterge ruta” revine la locația ta.</p>
@@ -96,20 +143,65 @@ import { AREA_BREAKS_MIN, AREA_COLORS, MapToolsService } from './map-tools.servi
     .swatch { width: 1.25rem; height: .9rem; border: 1px solid rgb(124 58 237 / 80%); }
     .status { background: #eef2ff; padding: .4rem .5rem; margin: .4rem 0; }
     .error { background: #fee2e2; color: #991b1b; padding: .4rem .5rem; margin: .4rem 0; }
+    .check { display: flex; align-items: center; gap: .4rem; margin-bottom: .2rem; cursor: pointer; }
+    .check input { margin: 0; }
+    .line-swatch { width: 1rem; height: .25rem; border-radius: 1px; }
+    .catch { background: #dcfce7; color: #14532d; padding: .4rem .5rem; margin: .4rem 0; }
+    .catch.tight { background: #fef9c3; color: #713f12; }
+    .catch.missed { background: #fee2e2; color: #991b1b; }
   `,
 })
 export class MapPanel {
   protected tools = inject(MapToolsService);
   protected breaks = AREA_BREAKS_MIN;
+  protected types = ROUTE_TYPE_STYLES;
+  protected catchInfo = this.tools.catchInfo;
+  protected formatMinutes = formatMinutes;
+  protected time = formatLocalTime;
+
+  /** caught = with time to spare; tight = under CATCH_TIGHT_MIN to spare; missed = no known vehicle catchable. */
+  protected catchVerdict(): 'caught' | 'tight' | 'missed' | null {
+    const info = this.catchInfo();
+    if (info?.state !== 'ok') return null;
+    if (info.catchIndex == null) return 'missed';
+    return info.nextMinutes[info.catchIndex] - info.walkMinutes < CATCH_TIGHT_MIN ? 'tight' : 'caught';
+  }
+
+  /** E.g. "Ajungi în 6 minute. Următorul 381 vine în 4 min: probabil îl pierzi. Următorul vine în 13 min: îl prinzi, aștepți ~7 min." */
+  protected catchText(): string {
+    const info = this.catchInfo();
+    if (info?.state !== 'ok') return '';
+    const walk = Math.max(1, Math.round(info.walkMinutes));
+    const parts = [`Ajungi în stație în ${formatMinutes(info.walkMinutes)}.`];
+    const [first] = info.nextMinutes;
+    // "vine în 4 min" / "sosește acum"
+    const comes = (m: number) => (m <= 0 ? 'sosește acum' : `vine în ${m} min`);
+    if (info.catchIndex == null) {
+      parts.push(
+        info.nextMinutes.length === 1
+          ? `Următorul ${info.line} ${comes(first)}: probabil îl pierzi, iar pentru cel de după nu există încă estimare.`
+          : `Următoarele ${info.line} vin în ${info.nextMinutes.join(', ')} min: probabil le pierzi, iar pentru cele de după nu există încă estimări.`,
+      );
+      return parts.join(' ');
+    }
+    if (info.catchIndex > 0) {
+      parts.push(`Următorul ${info.line} ${comes(first)}: probabil îl pierzi.`);
+    }
+    const catchable = info.nextMinutes[info.catchIndex];
+    const wait = Math.max(0, catchable - walk);
+    const who = info.catchIndex > 0 ? 'Cel de după' : `Următorul ${info.line}`;
+    const tight = catchable - info.walkMinutes < CATCH_TIGHT_MIN;
+    parts.push(
+      tight
+        ? `${who} ${comes(catchable)}: la limită, grăbește-te.`
+        : `${who} ${comes(catchable)}: îl prinzi, aștepți ~${wait} min.`,
+    );
+    return parts.join(' ');
+  }
 
   protected swatch(minutes: number): string {
     const [r, g, b, a] = AREA_COLORS[minutes];
     return `rgb(${r} ${g} ${b} / ${a})`;
-  }
-
-  protected formatMinutes(minutes: number): string {
-    const rounded = Math.max(1, Math.round(minutes));
-    return rounded === 1 ? '1 minut' : `${rounded} minute`;
   }
 
   protected formatMeters(meters: number): string {

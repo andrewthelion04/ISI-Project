@@ -209,7 +209,7 @@ Pentru poziții, QoS 0 este suficient: următoarea poziție vine oricum la urmă
 
 Vizitator (fără autentificare):
 - `GET /routes`
-- `GET /stops/{stop_id}/arrivals` – liniile care opresc în stație și minutele până la următorul vehicul: `{ "stop_id", "arrivals": [ { "route_id", "short_name", "minutes", "live" } ] }`, întâi liniile live (crescător după minute), apoi cele cu `"minutes": null, "live": false` („fără date live”). Liniile stației vin din `segments`; stație necunoscută → 404.
+- `GET /stops/{stop_id}/arrivals` – liniile care opresc în stație și minutele până la următoarele vehicule: `{ "stop_id", "arrivals": [ { "route_id", "short_name", "minutes", "next_minutes", "live" } ] }`; `next_minutes` = până la 3 sosiri live ale liniei, crescător (`minutes` = primul element), folosit de „ajung la timp?” ca să arate vehiculul de după, dacă primul nu poate fi prins. Întâi liniile live (crescător după minute), apoi cele cu `"minutes": null, "next_minutes": [], "live": false` („fără date live”). Liniile stației vin din `segments`; stație necunoscută → 404.
 
 Călător:
 - `GET /me` → `{ "uid", "email", "role" }`; la primul apel utilizatorul e creat în `users` cu rolul `calator`. Rolul `dispecer` se dă cu `flask set-role <email> dispecer` (după primul login). Pentru vizitator (fără token) răspunde 401.
@@ -265,7 +265,9 @@ Implementare ArcGIS:
 - fără cheie ArcGIS, basemap-ul e OSM (cheia e obligatorie pentru Route și Service Area);
 - fără config Firebase, `AuthService` nu inițializează Firebase: aplicația pornește și utilizatorul rămâne vizitator (`AuthNotConfiguredError` la login/register);
 - vehicule live: `StreamLayer` conectat la `/ws/vehicles` (vezi „WebSocket”), `spatialReference` 102100, renderer pe `route_id` cu culorile traseelor, popup minim (linie, vehicul, vechimea poziției); `short_name` și `route_type` vin din layer-ul de trasee, nu din mesaj; `purgeOptions.ageReceived` = 5 min;
-- popup stație: `PopupTemplate`, cu date din `/stops/{stop_id}/arrivals`;
+- popup stație: `PopupTemplate`, cu liniile stației și sosirile din `/stops/{stop_id}/arrivals` (citite la deschiderea popup-ului; „sosește” pentru 0 min, „fără date live” pentru liniile fără estimare);
+- filtre (panoul hărții): tip de vehicul (căsuțe, ascund traseele cu `definitionExpression` pe `route_type`, stațiile fără nicio linie vizibilă și vehiculele, cu `FeatureFilter` pe layer view-ul StreamLayer, pe client); linia aleasă lasă pe hartă doar vehiculele ei;
+- „ajung la timp?”: după ruta pe jos până la cea mai apropiată stație a liniei, panoul compară timpul de mers cu `next_minutes` ale liniei în acea stație și spune dacă prinzi primul vehicul sau pe cel de după („la limită” sub 1 min de rezervă); „Actualizează sosirea” cere doar backend-ul nostru, fără credite ArcGIS;
 - harta vitezelor: `GraphicsLayer` construit din `segments.geometry` + `segment_speeds`;
 - ruta pe jos până la cea mai apropiată stație: `@arcgis/core/rest/route` + API-ul Geolocation al browserului;
 - zona acoperită pe jos în 5/10 minute și zonele slab deservite: `@arcgis/core/rest/serviceArea`;
@@ -308,6 +310,7 @@ Făcut:
 - `StreamLayer` pentru vehicule live, verificat cu un server de test; fix-ul de handshake și Web Mercator din backend (`ws.py`, `realtime.py`) propus spre review lui Andu.
 - Panoul hărții: alegerea liniei (traseul și stațiile ei evidențiate), cea mai apropiată stație a liniei și ruta pe jos (ArcGIS Route, start din locația browserului sau ales pe hartă), zona de 5 / 10 minute pe jos (Service Area) din popup-ul stației. Verificat în Chrome headless cu serviciile ArcGIS reale. Branch `feature/route-service-area`.
 - Rolul real din `GET /me` în `AuthService` (`authReady` cât timp Firebase și `/me` nu au răspuns; dacă `/me` eșuează, utilizatorul rămâne logat ca vizitator, cu un mesaj și „Reîncearcă”). `roleGuard` așteaptă `authReady`: neautentificat → `/login`, rol insuficient → hartă. Rolul apare lângă email. Branch `feature/real-role`.
+- Popup-ul stației cu sosiri live, filtrele după tip de vehicul și linie (trasee, stații, vehicule live) și „ajung la timp?” în panoul hărții (cu vehiculul de după, din `next_minutes`). Branch `feature/arrivals-filters`.
 
 Testul StreamLayer cu lanțul real e făcut (Andu, 14 decembrie 2026): vehiculele apar și se mișcă pe hartă.
 
@@ -315,7 +318,7 @@ Mai departe (scris de Andu după terminarea backend-ului; Petrișor actualizeaz�
 
 Întâi pornirea pe Windows, după „Pornire locală”: `.env` cu adresa Supabase, cheia ta Firebase și ETL-ul. Parola bazei și pe cele ale conturilor de test le primești de la Andu. Baza e comună, deci ai deja istoricul și contul de dispecer.
 
-Rolul real vine acum din `GET /me` (vezi „Făcut”). Pas mic următor: popup-ul stației poate afișa sosirile din `/stops/{stop_id}/arrivals`: `minutes` (0 = „sosește”) când `live` e true, „fără date live” altfel; lista vine deja sortată.
+Rolul real vine acum din `GET /me`, iar popup-ul stației, filtrele și „ajung la timp?” sunt făcute (vezi „Făcut”).
 
 Partea cea mai importantă e pagina Dispecer, cu harta vitezelor (elementul distinctiv). Ea cere `/stats/segment-speeds?hour=H`, cu un slider pe oră. Fiecare segment are `geometry` în WGS84 (Polyline cu `spatialReference` 4326 într-un `GraphicsLayer`, reproiectat de SDK) și `avg_speed_kmh`, colorat roșu → verde (de exemplu ≤ 8, 8–15, ≥ 15 km/h). Lângă hartă stă topul segmentelor lente (`/stats/top-segments`), legat de hartă prin `segment_id`; opțional, un grafic cu viteza pe linie și oră din `/stats/route-speeds`. Restul paginii e simplu: punctualitatea pe linii (`/stats/punctuality`), formularul de alerte (`POST /alerts`) și comutatorul demo (`POST /demo`). Comutatorul trimite mereu `enabled` explicit, pentru că starea nu se poate citi, și golește vehiculele din StreamLayer la comutare.
 

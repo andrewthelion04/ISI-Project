@@ -1,4 +1,5 @@
 import { CUSTOM_ELEMENTS_SCHEMA, Component, OnDestroy, inject } from '@angular/core';
+import { firstValueFrom } from 'rxjs';
 import '@arcgis/map-components/components/arcgis-map';
 import esriConfig from '@arcgis/core/config';
 import type { ResourceHandle } from '@arcgis/core/core/Handles';
@@ -16,7 +17,9 @@ import ActionButton from '@arcgis/core/support/actions/ActionButton';
 import SimpleLineSymbol from '@arcgis/core/symbols/SimpleLineSymbol';
 import SimpleMarkerSymbol from '@arcgis/core/symbols/SimpleMarkerSymbol';
 import { environment } from '../../../environments/environment';
-import { MapToolsService } from './map-tools.service';
+import { ApiService, StopArrivals } from '../../core/api.service';
+import { formatArrival, formatLocalTime } from '../../core/format';
+import { MapContext, MapToolsService } from './map-tools.service';
 import { ROUTE_TYPE_STYLES } from './route-types';
 
 // SDK texts (popup actions, widgets) in Romanian. Runs at module load, before the map is created.
@@ -132,12 +135,48 @@ function vehiclesPopup(routes: Map<string, RouteInfo>) {
 
 const WALK_AREA_ACTION = 'walk-area';
 
-/** Minimal stop popup. Arrivals from /stops/{stop_id}/arrivals come in a separate task. */
-function stopsPopup() {
+/**
+ * Stop popup: the lines of the stop and the live arrivals from /stops/{stop_id}/arrivals, read when
+ * the popup opens (reopen the stop for fresh values). Built with textContent: names come from the feed.
+ */
+function stopsPopup(loadArrivals: (stopId: string) => Promise<StopArrivals>) {
   return new PopupTemplate({
     title: '{name}',
-    content: 'Linii: {routes}',
     outFields: ['*'],
+    content: async ({ graphic }: { graphic: { attributes: Record<string, unknown> } }) => {
+      const a = graphic.attributes;
+      const el = document.createElement('div');
+      const lines = el.appendChild(document.createElement('div'));
+      lines.appendChild(document.createElement('b')).textContent = 'Linii: ';
+      lines.appendChild(document.createTextNode(String(a['routes'] ?? '')));
+      el.appendChild(document.createElement('b')).textContent = 'Sosiri';
+      try {
+        const { arrivals } = await loadArrivals(String(a['stop_id']));
+        const list = el.appendChild(document.createElement('ul'));
+        list.style.cssText = 'margin: .25rem 0; padding-left: 1.1rem;';
+        for (const arrival of arrivals) {
+          const item = list.appendChild(document.createElement('li'));
+          item.appendChild(document.createElement('b')).textContent = `${arrival.short_name}: `;
+          if (!arrival.live || arrival.minutes == null) {
+            item.appendChild(document.createTextNode('fără date live'));
+            item.style.color = '#6b7280';
+            continue;
+          }
+          item.appendChild(document.createTextNode(formatArrival(arrival.minutes)));
+          const later = arrival.next_minutes.slice(1);
+          if (later.length) item.appendChild(document.createTextNode(`, apoi ${later.join(', ')} min`));
+        }
+        if (!arrivals.length) list.appendChild(document.createElement('li')).textContent = 'Nicio linie urmărită.';
+        const note = el.appendChild(document.createElement('div'));
+        note.style.cssText = 'color: #6b7280; font-size: .85em;';
+        note.textContent = `Estimări TPBI, actualizate la ${formatLocalTime(new Date())}.`;
+      } catch {
+        const error = el.appendChild(document.createElement('div'));
+        error.style.color = '#991b1b';
+        error.textContent = 'Sosirile nu sunt disponibile acum (serverul STB Live nu răspunde).';
+      }
+      return el;
+    },
     actions: [new ActionButton({ id: WALK_AREA_ACTION, title: 'Zona de 5 / 10 minute pe jos', icon: 'walking' })],
   });
 }
@@ -167,6 +206,7 @@ export class MapPage implements OnDestroy {
   protected basemap = HAS_ARCGIS_KEY ? 'arcgis/streets' : 'osm';
 
   private tools = inject(MapToolsService);
+  private api = inject(ApiService);
   private handles: ResourceHandle[] = [];
 
   ngOnDestroy() {
@@ -185,7 +225,8 @@ export class MapPage implements OnDestroy {
       ? new FeatureLayer({ url: environment.routesLayerUrl, ...routesProps })
       : new GeoJSONLayer({ url: localDataUrl('routes.geojson'), ...routesProps });
 
-    const stopsProps = { title: 'Stații', renderer: stopsRenderer(), popupTemplate: stopsPopup() };
+    const loadArrivals = (stopId: string) => firstValueFrom(this.api.arrivals(stopId));
+    const stopsProps = { title: 'Stații', renderer: stopsRenderer(), popupTemplate: stopsPopup(loadArrivals) };
     const stopsLayer = environment.stopsLayerUrl
       ? new FeatureLayer({ url: environment.stopsLayerUrl, ...stopsProps })
       : new GeoJSONLayer({ url: localDataUrl('stops.geojson'), ...stopsProps });
@@ -193,11 +234,6 @@ export class MapPage implements OnDestroy {
     // Walking area under the routes and stops; walking route above them, under the live vehicles.
     const areaLayer = new GraphicsLayer({ title: 'Zonă pe jos', listMode: 'hide' });
     const walkLayer = new GraphicsLayer({ title: 'Rută pe jos', listMode: 'hide' });
-
-    // Draw order: walking area, routes, stops, walking route, then live vehicles on top.
-    map.addMany([areaLayer, routesLayer, stopsLayer, walkLayer]);
-    this.zoomToRoutes(mapEl, routesLayer);
-    this.connectTools(mapEl, { routesLayer, stopsLayer, walkLayer, areaLayer });
 
     // Custom WebSocket, checked against @arcgis/core 5.2 (WebSocketConnection): the backend answers
     // the handshake with the view's wkid and sends geometries in Web Mercator (no client reprojection).
@@ -213,6 +249,7 @@ export class MapPage implements OnDestroy {
         { name: 'vehicle_id', type: 'string' },
         { name: 'route_id', type: 'string' },
         { name: 'trip_id', type: 'string' },
+        { name: 'direction_id', type: 'integer' },
         { name: 'bearing', type: 'double' },
         { name: 'timestamp', type: 'string' },
       ],
@@ -221,16 +258,18 @@ export class MapPage implements OnDestroy {
       renderer: vehiclesRenderer(routeInfo),
       popupTemplate: vehiclesPopup(routeInfo),
     });
-    map.add(vehiclesLayer);
-    this.styleVehicles(vehiclesLayer, routesLayer, routeInfo);
 
-    // TODO: filters by route and vehicle type
+    // Draw order: walking area, routes, stops, walking route, then live vehicles on top.
+    map.addMany([areaLayer, routesLayer, stopsLayer, walkLayer, vehiclesLayer]);
+    this.zoomToRoutes(mapEl, routesLayer);
+    this.styleVehicles(vehiclesLayer, routesLayer, routeInfo);
+    this.connectTools(mapEl, { routesLayer, stopsLayer, walkLayer, areaLayer, vehiclesLayer });
   }
 
   /** Side-panel tools: the start-point pick (map click) and the walking-area popup action. */
   private connectTools(
     mapEl: HTMLArcgisMapElement,
-    layers: { routesLayer: FeatureLayer | GeoJSONLayer; stopsLayer: FeatureLayer | GeoJSONLayer; walkLayer: GraphicsLayer; areaLayer: GraphicsLayer },
+    layers: Omit<MapContext, 'mapEl'>,
   ) {
     const view = mapEl.view;
     this.handles.push(
