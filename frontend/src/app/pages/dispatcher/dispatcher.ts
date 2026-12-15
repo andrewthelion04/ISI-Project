@@ -5,12 +5,15 @@ import SimpleRenderer from '@arcgis/core/renderers/SimpleRenderer';
 import { firstValueFrom } from 'rxjs';
 import { ApiService, SegmentSpeed, apiErrorMessage } from '../../core/api.service';
 import { BASEMAP, DataLayer, createRoutesLayer } from '../../core/arcgis-setup';
+import { StaticDataService } from '../../core/static-data.service';
+import { WalkingError, WalkingService } from '../../core/walking.service';
 import { LineOption, loadLines } from '../map/route-types';
 import { AlertForm } from './alert-form';
 import { DemoToggle } from './demo-toggle';
 import { PunctualityStats } from './punctuality-stats';
 import { SPEED_CLASSES, currentLocalHour, hourRange, speedClass } from './speed-classes';
 import { Headsigns, SpeedMapLayers } from './speed-map';
+import { CORRIDOR_M, COVERED_FILL, SERVED_MIN, UNDERSERVED_COLOR, UnderservedResult, UnderservedZones } from './underserved';
 
 interface DirectionOption {
   directionId: number;
@@ -125,6 +128,48 @@ interface DirectionOption {
         }
       </section>
 
+      <section>
+        <h2>Zone slab deservite</h2>
+        <p class="hint">
+          Porțiunile aflate la cel mult {{ corridorKm }} km de traseele liniilor din care cea mai apropiată stație e la peste
+          {{ servedMin }} minute de mers pe jos, pe rețeaua stradală reală (ArcGIS Service Area).
+        </p>
+        <label class="field">
+          Liniile
+          <select [value]="zonesRouteId() ?? ''" (change)="zonesRouteId.set($any($event.target).value || null)">
+            <option value="">Toate liniile urmărite</option>
+            @for (line of lines(); track line.routeId) {
+              <option [value]="line.routeId">{{ line.label }}</option>
+            }
+          </select>
+        </label>
+        <button type="button" class="action" [disabled]="zonesBusy()" (click)="computeZones()">
+          {{ zonesBusy() ? 'Se calculează…' : 'Calculează zonele' }}
+        </button>
+        <p class="hint">Calculul folosește serviciul ArcGIS Service Area și consumă credite; rezultatul se păstrează cât e deschisă pagina.</p>
+        @if (zonesError()) {
+          <p class="error" role="alert">{{ zonesError() }}</p>
+        }
+        @if (zones(); as z) {
+          <ul class="legend">
+            <li>
+              <span class="swatch area" [style.background]="covered"></span>
+              <span>La cel mult {{ servedMin }} min pe jos de o stație</span><span></span>
+            </li>
+            <li>
+              <span class="swatch area hatch" [style.color]="underserved"></span>
+              <span>Slab deservit</span>
+              <span class="count">{{ z.underservedKm2.toFixed(1) }} km²</span>
+            </li>
+          </ul>
+          <p>
+            {{ z.underservedKm2.toFixed(1) }} km² din {{ z.corridorKm2.toFixed(1) }} km² ({{ pct(z) }}%) sunt slab deservite, față de
+            {{ z.stops }} stații.
+          </p>
+          <button type="button" class="action" (click)="hideZones()">Ascunde zonele</button>
+        }
+      </section>
+
       <section><app-punctuality-stats /></section>
       <section><app-alert-form [lines]="lines()" /></section>
       <section><app-demo-toggle /></section>
@@ -136,6 +181,18 @@ interface DirectionOption {
 })
 export class DispatcherPage implements OnDestroy {
   private api = inject(ApiService);
+  private staticData = inject(StaticDataService);
+  private zonesLayers = new UnderservedZones(inject(WalkingService));
+  private routesLayer: DataLayer | null = null;
+
+  protected corridorKm = CORRIDOR_M / 1000;
+  protected servedMin = SERVED_MIN;
+  protected covered = `rgb(${COVERED_FILL.slice(0, 3).join(' ')} / ${COVERED_FILL[3]})`;
+  protected underserved = `rgb(${UNDERSERVED_COLOR.slice(0, 3).join(' ')})`;
+  protected zonesRouteId = signal<string | null>(null);
+  protected zonesBusy = signal(false);
+  protected zonesError = signal<string | null>(null);
+  protected zones = signal<UnderservedResult | null>(null);
 
   protected basemap = BASEMAP;
   protected classes = SPEED_CLASSES;
@@ -186,6 +243,7 @@ export class DispatcherPage implements OnDestroy {
 
   ngOnDestroy() {
     this.mapEl = null;
+    this.routesLayer = null;
   }
 
   onViewReady(event: Event) {
@@ -197,10 +255,39 @@ export class DispatcherPage implements OnDestroy {
       renderer: new SimpleRenderer({ symbol: new SimpleLineSymbol({ color: [107, 114, 128, 0.55], width: 2 }) }),
       popupEnabled: false,
     });
-    mapEl.map!.addMany([routesLayer, this.layers.selection, this.layers.segments]);
+    this.routesLayer = routesLayer;
+    // Zones under the routes, the speeds on top.
+    mapEl.map!.addMany([this.zonesLayers.layer, routesLayer, this.layers.selection, this.layers.segments]);
     void this.loadRouteInfo(routesLayer);
     void this.loadSpeeds();
     void this.loadTop();
+  }
+
+  /** Explicit action only: the Service Area call costs ArcGIS credits. */
+  protected async computeZones() {
+    if (!this.routesLayer || this.zonesBusy()) return;
+    this.zonesBusy.set(true);
+    this.zonesError.set(null);
+    try {
+      const routeId = this.zonesRouteId();
+      const shortName = routeId ? this.lines().find((l) => l.routeId === routeId)?.shortName : null;
+      const stops = [...(await this.staticData.stops()).values()].filter((s) => !shortName || s.lines.includes(shortName));
+      this.zones.set(await this.zonesLayers.compute(this.routesLayer, routeId ? [routeId] : null, stops.map((s) => s.position)));
+    } catch (err) {
+      if (!(err instanceof WalkingError)) console.warn('[STB Live] Underserved zones failed:', err);
+      this.zonesError.set(err instanceof WalkingError ? err.message : 'Zonele nu au putut fi calculate. Încearcă din nou.');
+    } finally {
+      this.zonesBusy.set(false);
+    }
+  }
+
+  protected hideZones() {
+    this.zonesLayers.clear();
+    this.zones.set(null);
+  }
+
+  protected pct(z: UnderservedResult): string {
+    return z.corridorKm2 ? ((100 * z.underservedKm2) / z.corridorKm2).toFixed(0) : '0';
   }
 
   protected setHour(hour: number) {

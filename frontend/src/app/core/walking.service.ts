@@ -7,6 +7,7 @@ import type Polyline from '@arcgis/core/geometry/Polyline';
 import * as networkService from '@arcgis/core/rest/networkService';
 import * as route from '@arcgis/core/rest/route';
 import * as serviceArea from '@arcgis/core/rest/serviceArea';
+import * as unionOperator from '@arcgis/core/geometry/operators/unionOperator';
 import FeatureSet from '@arcgis/core/rest/support/FeatureSet';
 import RouteParameters from '@arcgis/core/rest/support/RouteParameters';
 import ServiceAreaParameters from '@arcgis/core/rest/support/ServiceAreaParameters';
@@ -16,6 +17,9 @@ import { LonLat, pathLengthMeters } from './geo';
 const ROUTE_URL = 'https://route-api.arcgis.com/arcgis/rest/services/World/Route/NAServer/Route_World';
 const SERVICE_AREA_URL =
   'https://route-api.arcgis.com/arcgis/rest/services/World/ServiceAreas/NAServer/ServiceArea_World';
+
+/** Facilities per Service Area request accepted by ServiceArea_World (checked: 100; more -> HTTP 400). */
+const MAX_FACILITIES_PER_REQUEST = 100;
 
 /** Name of the travel mode in the service description (supportedTravelModes). */
 const WALKING_MODE_NAME = 'Walking Time';
@@ -91,6 +95,46 @@ export class WalkingService {
       .sort((a, b) => a.toMinutes - b.toMinutes);
     if (!bands.length) throw new WalkingError('Serviciul nu a returnat nicio zonă pentru acest punct.');
     return bands;
+  }
+
+  /**
+   * Area reachable on foot from ANY of the points (e.g. every stop of the network), one merged polygon
+   * per break: band toMinutes = 10 is everything within 10 minutes of some point (not a ring).
+   * The service takes at most 100 facilities per request, so the points go in batches (one request,
+   * and its credits, per 100 points) and the batches are merged here.
+   */
+  async coverage(points: LonLat[], breaksMinutes: number[]): Promise<WalkingAreaBand[]> {
+    if (!points.length) return [];
+    const travelMode = await this.walkingMode(SERVICE_AREA_URL);
+    const batches: LonLat[][] = [];
+    for (let i = 0; i < points.length; i += MAX_FACILITIES_PER_REQUEST) batches.push(points.slice(i, i + MAX_FACILITIES_PER_REQUEST));
+    const results = await Promise.all(
+      batches.map((batch) => {
+        const params = new ServiceAreaParameters({
+          facilities: new FeatureSet({ features: batch.map(toGraphic) }),
+          travelMode,
+          defaultBreaks: breaksMinutes,
+          splitPolygonsAtBreaks: false, // disks: the 10-minute polygon includes the 5-minute one
+          mergeSimilarPolygonRanges: true, // one polygon per break for the whole batch
+          trimOuterPolygon: true,
+          outSpatialReference: WGS84,
+        });
+        return this.call(() => serviceArea.solve(SERVICE_AREA_URL, params, null));
+      }),
+    );
+    const byBreak = new Map<number, Polygon[]>();
+    for (const f of results.flatMap((r) => r.serviceAreaPolygons?.features ?? [])) {
+      if (!f.geometry) continue;
+      const toMinutes = Number(f.attributes['ToBreak']);
+      byBreak.set(toMinutes, [...(byBreak.get(toMinutes) ?? []), f.geometry as Polygon]);
+    }
+    if (!byBreak.size) throw new WalkingError('Serviciul nu a returnat nicio zonă pentru aceste stații.');
+    return [...byBreak]
+      .map(([toMinutes, polygons]) => ({
+        toMinutes,
+        geometry: polygons.length === 1 ? polygons[0] : (unionOperator.executeMany(polygons) as Polygon),
+      }))
+      .sort((a, b) => a.toMinutes - b.toMinutes);
   }
 
   private walkingMode(url: string): Promise<TravelMode> {

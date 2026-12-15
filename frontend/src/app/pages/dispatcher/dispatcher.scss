@@ -26,3 +26,6 @@ input[type='range'] { width: 100%; margin: 0; }
 .top .what .muted { display: block; font-size: .85em; }
 .top .speed { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .top .speed .muted { font-size: .8em; }
+.action { font: inherit; padding: .3rem .8rem; cursor: pointer; margin: .3rem 0; }
+.swatch.area { height: .9rem; }
+.swatch.hatch { background: repeating-linear-gradient(135deg, currentColor 0 2px, transparent 2px 6px); }

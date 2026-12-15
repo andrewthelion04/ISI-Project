@@ -272,6 +272,7 @@ Implementare ArcGIS:
 - setarea ArcGIS comună (cheia, limba `ro`, basemap-ul, sursa layerelor de trasee și stații) e în `core/arcgis-setup.ts`, importată doar din paginile încărcate lazy;
 - ruta pe jos până la cea mai apropiată stație: `@arcgis/core/rest/route` + API-ul Geolocation al browserului;
 - zona acoperită pe jos în 5/10 minute și zonele slab deservite: `@arcgis/core/rest/serviceArea`;
+- zonele slab deservite (pagina Dispecer, `pages/dispatcher/underserved.ts`): coridorul de 1 km în jurul traseelor (buffer geodezic, WGS84) minus zona de la cel mult 10 min pe jos de o stație a liniilor alese (`WalkingService.coverage`, Service Area cu toate stațiile ca facilities, `mergeSimilarPolygonRanges`); afișate sub trasee: acoperit în albastru deschis, slab deservit hașurat cu roșu, plus suprafața în km² (arie geodezică). `ServiceArea_World` acceptă **cel mult 100 de facilities pe cerere** (verificat: peste → 400), deci stațiile merg în loturi de 100 (300 de stații = 3 cereri), unite în browser. Se calculează doar la buton și se păstrează cât e deschisă pagina (consumă credite);
 - mersul pe jos (rută și zonă) e în `core/walking.service.ts` (`WalkingService`), serviciu comun refolosit și de planificatorul A → B; travel mode-ul „Walking Time” se ia din `supportedTravelModes` (descrierea serviciului, cerută o singură dată), nu se scrie de mână; serviciile ArcGIS se apelează doar la o acțiune explicită a utilizatorului (consumă credite);
 - panoul lateral al hărții (`pages/map/map-panel.ts`, starea în `map-tools.service.ts`) e încărcat cu `@defer` în `app.html`, ca modulele ArcGIS să nu intre în bundle-ul inițial (bugetul de 1 MB);
 - ordinea layerelor, de jos în sus: zonă pe jos, trasee, stații, rută pe jos, vehicule live;
@@ -319,6 +320,7 @@ Făcut:
 - Pagina Dispecer, partea de viteze: harta vitezelor cu slider pe oră, filtru pe linie și sens, legenda claselor și topul segmentelor lente legat de hartă. Branch `feature/dispatcher-speeds`.
 - Pagina Favorite (stații cu sosiri live, linii, punctualitate pe ore), „Adaugă la favorite” în popup-ul stației și alerta „la 2 stații” pe toată aplicația. Branch `feature/favorites`.
 - Banda de alerte (`/ws/alerts`), iar pe pagina Dispecer punctualitatea pe linii, formularul de alerte și comutatorul demo. Branch `feature/alerts-demo`.
+- Zonele slab deservite pe pagina Dispecer (Service Area în loturi de 100 de stații, coridor de 1 km, suprafața în km²). Branch `feature/underserved-zones`.
 
 Testul StreamLayer cu lanțul real e făcut (Andu, 14 decembrie 2026): vehiculele apar și se mișcă pe hartă.
 
@@ -330,7 +332,7 @@ Rolul real vine acum din `GET /me`, iar popup-ul stației, filtrele și „ajung
 
 Partea cea mai importantă e pagina Dispecer, cu harta vitezelor (elementul distinctiv). Ea cere `/stats/segment-speeds?hour=H`, cu un slider pe oră. Fiecare segment are `geometry` în WGS84 (Polyline cu `spatialReference` 4326 într-un `GraphicsLayer`, reproiectat de SDK) și `avg_speed_kmh`, colorat roșu → verde (de exemplu ≤ 8, 8–15, ≥ 15 km/h). Lângă hartă stă topul segmentelor lente (`/stats/top-segments`), legat de hartă prin `segment_id`; opțional, un grafic cu viteza pe linie și oră din `/stats/route-speeds`. Restul paginii e simplu: punctualitatea pe linii (`/stats/punctuality`), formularul de alerte (`POST /alerts`) și comutatorul demo (`POST /demo`). Comutatorul trimite mereu `enabled` explicit, pentru că starea nu se poate citi, și golește vehiculele din StreamLayer la comutare.
 
-Favoritele, punctualitatea, alerta „la 2 stații”, banda de alerte, formularul de alerte și comutatorul demo sunt făcute (vezi „Făcut”). Rămân zonele slab deservite.
+Favoritele, punctualitatea, alerta „la 2 stații”, banda de alerte, formularul de alerte, comutatorul demo și zonele slab deservite sunt făcute (vezi „Făcut”). Branch-urile sunt înlănțuite (fiecare pornește din cel dinainte), în ordinea: `feature/real-role` → `feature/arrivals-filters` → `feature/dispatcher-speeds` → `feature/favorites` → `feature/alerts-demo` → `feature/underserved-zones`.
 
 Erorile backend-ului au corp `{ error, status, message }`: 401 = fără login sau token expirat, 403 = rol insuficient, 503 = backend fără cheie Firebase. Mesajele 400/404 sunt în română și se pot afișa direct.
 
